@@ -83,17 +83,22 @@ function autoLinkClassesToSubjects() {
 }
 
 function examCutoffDate() {
-  const dates = DB.subjects.map(s => s.examDate).filter(Boolean).sort();
+  const dates = allExamRounds().map(r => r.examDate).filter(Boolean).sort();
   return dates.length ? weekStart(dates[0]) : '';
 }
 function lastExamDate() {
-  const dates = DB.subjects.map(s => s.examDate).filter(Boolean).sort();
+  const dates = allExamRounds().map(r => r.examDate).filter(Boolean).sort();
   return dates.length ? dates[dates.length - 1] : '';
+}
+function isClassesHiddenByExam(d) {
+  if (!d || !(DB.classes || []).length) return false;
+  if (DB.prefs.hideClassesInExam === false || App.calShowClasses) return false;
+  const cut = examCutoffDate();
+  return !!(cut && d >= cut);
 }
 function classesOnDate(d) {
   if (!d) return [];
-  const cut = examCutoffDate();
-  if (cut && d >= cut && DB.prefs.hideClassesInExam !== false) return [];
+  if (isClassesHiddenByExam(d)) return [];
   const dow = parseDate(d).getDay();
   return (DB.classes || []).filter(c => c.day === dow).sort((a, b) => a.start.localeCompare(b.start));
 }
@@ -137,26 +142,31 @@ function smartActionData() {
     if (Timer.running || Timer.remaining != null) {
       const sec = Timer.left(), txt = `${pad(Math.floor(sec / 60))}:${pad(sec % 60)}`;
       const sub = Timer.subjectId ? subjectName(Timer.subjectId) : 'โฟกัสอิสระ';
+      const chObj = Timer.subjectId && Timer.chapterId ? (subjectById(Timer.subjectId)?.chapters || []).find(c => c.id === Timer.chapterId) : null;
+      const lbl = chObj ? `${sub} · ${chObj.title}` : sub;
       if (Timer.running) {
         return {
           badge: Timer.mode === 'work' ? 'กำลังโฟกัส' : 'พักเบรก',
           kind: 'focus',
-          text: `${esc(sub)} · <strong id="smartTimerTxt" class="stat-num">${txt}</strong>`,
+          text: `${esc(lbl)} · <strong id="smartTimerTxt" class="stat-num">${txt}</strong>`,
           btn: `${ico('pause', 13)} พัก`,
-          attrs: 'data-act="timer-pause"'
+          attrs: 'data-act="timer-pause"',
+          extraBtn: `<button type="button" class="btn small ghost" data-act="go" data-tab="timer">ไปตัวจับเวลา</button>`
         };
       }
       return {
         badge: 'หยุดชั่วคราว',
         kind: 'paused',
-        text: `${esc(sub)} · <strong id="smartTimerTxt" class="stat-num">${txt}</strong>`,
+        text: `${esc(lbl)} · <strong id="smartTimerTxt" class="stat-num">${txt}</strong>`,
         btn: `${ico('play', 12)} ทำต่อ`,
         attrs: 'data-act="timer-start"',
         extraBtn: `<button type="button" class="btn small ghost smart-reset" data-act="timer-reset" title="รีเซ็ตเวลา">${ico('reset', 13)}</button>`
       };
     }
-    const now = new Date();
+    const now = appNow();
     const nowMin = now.getHours() * 60 + now.getMinutes();
+    const workMin = Math.max(1, Number(DB.prefs?.pomo?.work) || 25);
+    const startTimerLabel = `${ico('play', 12)} เริ่มจับเวลา ${workMin} นาที`;
     const nearCls = classesOnDate(t).find(c => {
       if (!c || !c.start) return false;
       const sm = toMin(c.start);
@@ -176,26 +186,37 @@ function smartActionData() {
         attrs: 'data-act="go-timetable"'
       };
     }
-    const nextPlan = planForDate(t).find(p => !p.done);
+    const exams = upcomingExams(now);
+    const upcomingSubIds = new Set(exams.map(r => r.subjectId));
+    const hasPassedExamOnly = sid => {
+      const s = subjectById(sid);
+      if (!s) return false;
+      const rounds = subjectExams(s);
+      return rounds.length > 0 && !upcomingSubIds.has(sid);
+    };
+    const nextPlan = planForDate(t).find(p => !p.done && !hasPassedExamOnly(p.subjectId));
     if (nextPlan) {
+      const chAttr = nextPlan.chapterId ? ` data-cid="${esc(nextPlan.chapterId)}"` : '';
       return {
         badge: 'แนะนำตอนนี้',
         kind: 'study',
         text: `อ่าน <strong>${esc(subjectName(nextPlan.subjectId))}</strong> · ${esc(nextPlan.title)}`,
-        btn: `${ico('play', 12)} เริ่มอ่านเลย`,
-        attrs: `data-act="smart-focus" data-sid="${esc(nextPlan.subjectId)}"`
+        btn: startTimerLabel,
+        attrs: `data-act="smart-focus" data-sid="${esc(nextPlan.subjectId)}"${chAttr}`,
+        extraBtn: nextPlan.chapterId ? `<button type="button" class="btn small ghost" data-act="open-chapter" data-sid="${esc(nextPlan.subjectId)}" data-cid="${esc(nextPlan.chapterId)}">เปิดบทถัดไป</button>` : ''
       };
     }
-    const exams = upcomingExams();
-    const targetSub = exams.find(s => (s.chapters || []).some(ch => !ch.done)) || DB.subjects.find(s => (s.chapters || []).some(ch => !ch.done));
+    const targetRound = exams.find(r => (r.chapters || []).some(ch => !ch.done));
+    const targetSub = targetRound ? subjectById(targetRound.subjectId) : DB.subjects.find(s => !hasPassedExamOnly(s.id) && (s.chapters || []).some(ch => !ch.done));
     if (targetSub) {
       const nextCh = (targetSub.chapters || []).find(ch => !ch.done);
       return {
         badge: 'แนะนำตอนนี้',
         kind: 'study',
         text: `อ่าน <strong>${esc(targetSub.name)}</strong> · ${esc(nextCh.title)}`,
-        btn: `${ico('play', 12)} เริ่มอ่านเลย`,
-        attrs: `data-act="smart-focus" data-sid="${esc(targetSub.id)}"`
+        btn: startTimerLabel,
+        attrs: `data-act="smart-focus" data-sid="${esc(targetSub.id)}" data-cid="${esc(nextCh.id)}"`,
+        extraBtn: `<button type="button" class="btn small ghost" data-act="open-chapter" data-sid="${esc(targetSub.id)}" data-cid="${esc(nextCh.id)}">เปิดบทถัดไป</button>`
       };
     }
     const nextTask = (DB.tasks || []).filter(x => !x.done).sort((a, b) => (a.date || '9999-99-99').localeCompare(b.date || '9999-99-99') || (a.time || '').localeCompare(b.time || ''))[0];
@@ -221,30 +242,30 @@ function smartActionData() {
     const ex = exams[0];
     const totCh = DB.subjects.reduce((a, s) => a + (s.chapters?.length || 0), 0);
     if (totCh === 0 && ex) {
-      const n = daysBetween(t, ex.examDate);
+      const st = ex.examStatus;
       return {
         badge: 'เตรียมสอบ',
         kind: 'study',
-        text: n === 0 ? `วันนี้สอบ <strong>${esc(ex.name)}</strong> สู้ๆ!` : `โฟกัส <strong>${esc(ex.name)}</strong> · อีก ${n} วันสอบ`,
-        btn: `${ico('play', 12)} เริ่มอ่านเลย`,
-        attrs: `data-act="smart-focus" data-sid="${esc(ex.id)}"`
+        text: st.daysLeft === 0 ? `วันนี้สอบ <strong>${esc(ex.name)}</strong> (${esc(st.timeNote)}) สู้ๆ!` : `โฟกัส <strong>${esc(ex.name)}</strong> · ${esc(st.label)}`,
+        btn: startTimerLabel,
+        attrs: `data-act="smart-focus" data-sid="${esc(ex.subjectId)}"`
       };
     }
-    if (totCh === 0) {
+    if (!ex) {
       return {
-        badge: 'เริ่มต้น',
+        badge: 'ไม่มีสอบถัดไป',
         kind: 'idle',
-        text: 'เพิ่มบทเรียนหรือกำหนดวันสอบเพื่อเริ่มวางแผนกันเลย',
-        btn: '+ เพิ่มวิชา',
-        attrs: 'data-act="add-subject"'
+        text: 'ยังไม่มีรอบสอบที่กำลังจะมาถึง ตรวจหรือเพิ่มวันสอบในตารางสอบได้',
+        btn: 'ดูตารางสอบ',
+        attrs: 'data-act="go-timetable"'
       };
     }
     return {
       badge: 'ทบทวน',
       kind: 'study',
-      text: ex ? `อ่านครบทุกบทแล้ว! ทบทวน <strong>${esc(ex.name)}</strong> กันต่อ` : 'อ่านครบทุกบทแล้ว! พร้อมทบทวนได้เลย',
-      btn: `${ico('play', 12)} จับเวลาทบทวน`,
-      attrs: `data-act="smart-focus" data-sid="${esc(ex?.id || '')}"`
+      text: `อ่านครบทุกบทแล้ว! ทบทวน <strong>${esc(ex.name)}</strong> กันต่อ`,
+      btn: startTimerLabel,
+      attrs: `data-act="smart-focus" data-sid="${esc(ex.subjectId)}"`
     };
   } catch (err) {
     console.warn('smartActionData error:', err);
@@ -263,6 +284,7 @@ const CONF_LEVELS = [
 
 const App = {
   tab: 'home', calView: 'month', calMonth: todayStr().slice(0, 7), tlDate: todayStr(), statWeek: weekStart(todayStr()), showPast: false, todoSub: '',
+  expandedSubjs: new Set(), fileQuery: '', fileHighlightId: '', ctxSubjectId: '', calShowClasses: false, calViewPicked: false,
   agendaDay: new Date().getDay(), ttView: '', batchMode: false, batchSel: new Set(), focusFlip: false,
   aiSub: '', aiCh: '', aiBusy: false, chatAttach: [], replanPreview: null, fc: null, quiz: null,
 
@@ -281,6 +303,19 @@ const App = {
     IdleGuard.init();
     Keymap.init();
     bindEvents();
+    this._examSig = examStateSignature();
+    const checkExamTick = () => {
+      const sig = examStateSignature();
+      if (sig === this._examSig) return;
+      this._examSig = sig;
+      const modalOpen = !document.getElementById('modal')?.classList.contains('hidden');
+      if (modalOpen) { this._pendingExamRefresh = true; return; }
+      this.render();
+    };
+    this._checkExamTick = checkExamTick;
+    setInterval(checkExamTick, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkExamTick(); });
+    window.addEventListener('focus', checkExamTick);
     this.render();
     FileStore.refreshCounts().then(() => this.render()).catch(() => { });
     Sync.init();
@@ -383,7 +418,10 @@ const App = {
       fBtn.dataset.act = Timer.running ? 'timer-pause' : 'timer-start';
     }
     const fSubj = document.getElementById('focusSubj');
-    if (fSubj) fSubj.textContent = Timer.subjectId ? subjectName(Timer.subjectId) : 'อ่านหนังสือทั่วไป';
+    if (fSubj) {
+      const chObj = Timer.subjectId && Timer.chapterId ? (subjectById(Timer.subjectId)?.chapters || []).find(c => c.id === Timer.chapterId) : null;
+      fSubj.textContent = Timer.subjectId ? (chObj ? `${subjectName(Timer.subjectId)} · ${chObj.title}` : subjectName(Timer.subjectId)) : 'อ่านหนังสือทั่วไป';
+    }
     const fMode = document.getElementById('focusModeChip');
     if (fMode) fMode.textContent = Timer.flowMode ? 'Flowtime' : (Timer.mode === 'work' ? 'โฟกัส' : Timer.mode === 'short' ? 'พักสั้น' : 'พักยาว');
     const fHint = document.getElementById('focusHint');
@@ -513,7 +551,8 @@ function modalBack() {
 }
 function setModalBody(html) { document.getElementById('modalBody').innerHTML = html; }
 function closeModal() {
-  const needRender = !!(App.fc || App.filesSid);
+  const needRender = !!(App.fc || App.filesSid || App._pendingExamRefresh);
+  App._pendingExamRefresh = false;
   document.getElementById('modal').classList.add('hidden');
   document.documentElement.classList.remove('modal-open');
   document.body.classList.remove('modal-open');
@@ -531,13 +570,16 @@ const tag = id => `<span class="tag" style="--c:${subjectColor(id)}">${esc(subje
 function time24HTML(name, val = '', opts = {}) {
   const m = /^(\d{2}):(\d{2})/.exec(String(val || ''));
   const hh = m ? m[1] : '', mm = m ? m[2] : '';
+  const baseAria = String(opts.aria || 'เวลา').trim();
+  const hAria = baseAria.includes('ชั่วโมง') ? baseAria : `${baseAria} ชั่วโมง`;
+  const mAria = `${baseAria} นาที`;
   const hrs = [...Array(24)].map((_, h) => { const v = pad(h); return `<option value="${v}" ${hh === v ? 'selected' : ''}>${v}</option>`; }).join('');
   const mins = [...Array(60)].map((_, i) => { const v = pad(i); return `<option value="${v}" ${mm === v ? 'selected' : ''}>${v}</option>`; }).join('');
-  return `<span class="time24">
+  return `<span class="time24" data-t24-name="${esc(name)}">
     <input type="hidden" name="${esc(name)}" value="${esc(hh && mm ? `${hh}:${mm}` : '')}" ${opts.bind ? `data-bind="${esc(opts.bind)}"` : ''}>
-    <select class="t24-h" aria-label="${esc(opts.aria || 'ชั่วโมง')}"><option value="">--</option>${hrs}</select>
+    <select class="t24-h" aria-label="${esc(hAria)}"><option value="">--</option>${hrs}</select>
     <span class="t24-sep">:</span>
-    <select class="t24-m" aria-label="นาที"><option value="">--</option>${mins}</select>
+    <select class="t24-m" aria-label="${esc(mAria)}"><option value="">--</option>${mins}</select>
   </span>`;
 }
 const progressBar = (pct, color) => `<div class="bar-bg"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, Number(pct) || 0))}%;${color ? '--c:' + safeColor(color) : ''}"></div></div>`;
@@ -562,11 +604,13 @@ function planItemHTML(p, showDate = false, cat = '') {
   </div>`;
 }
 function countdownCard(s) {
-  const n = daysBetween(todayStr(), s.examDate);
-  return `<div class="cd-card ${n <= 3 ? 'urgent' : ''}" style="--c:${safeColor(s.color)}" data-act="open-subject" data-id="${s.id}">
-    <div class="cd-days">${n === 0 ? 'วันนี้!' : n + ' <small>วัน</small>'}</div>
-    <div class="cd-name">${esc(s.name)}</div>
-    <div class="cd-meta">${fmtDate(s.examDate)}${s.examTime ? ' · ' + esc(s.examTime) : ''}${roomText(s.room) ? ' · ห้อง ' + esc(roomText(s.room)) : ''}</div>
+  const st = s.examStatus || examRoundStatus(s);
+  const n = st.daysLeft;
+  const badge = !st.isUpcoming ? st.shortLabel : (n === 0 ? (s.examTime ? `วันนี้ ${esc(s.examTime)}` : 'ยังไม่ระบุเวลา') : `${n} <small>วัน</small>`);
+  return `<div class="cd-card ${st.isUpcoming && n <= 3 ? 'urgent' : ''}" style="--c:${safeColor(s.color)}" data-act="open-subject" data-id="${s.subjectId || s.id}">
+    <div class="cd-days">${badge}</div>
+    <div class="cd-name">${esc(s.name)}${s.examLabel ? ` <small class="muted">(${esc(s.examLabel)})</small>` : ''}</div>
+    <div class="cd-meta">${fmtDate(s.examDate)}${s.examTime ? ' · ' + esc(s.examTime) + (s.examEndTime ? '–' + esc(s.examEndTime) : '') : ' · ยังไม่ระบุเวลา'}${roomText(s.room) ? ' · ห้อง ' + esc(roomText(s.room)) : ''}</div>
   </div>`;
 }
 function barChart(data, fmt = v => v) {
@@ -745,66 +789,77 @@ function demoButtonHTML() {
 /* ===== Views ===== */
 const Views = {
   home() {
-    const t = todayStr();
+    const now = appNow();
+    const t = toDateStr(now);
     if (!DB.subjects.length) {
       return `<section class="card welcome">
         <h2>ยินดีต้อนรับสู่ LungAoodyPlanner 🐃</h2>
-        ${!DB.name ? `<form data-form="name" class="row"><input name="name" placeholder="ให้เรียกคุณว่าอะไรดี?" value=""><button class="btn ghost">บันทึกชื่อ</button></form>` : ''}
-        <div class="welcome-auth">
-          <h3 style="margin:0;font-size:1.05rem">เริ่มจากศูนย์</h3>
-          <p class="welcome-col-steps"><b>1.</b> เพิ่มวิชา → <b>2.</b> ใส่บท → <b>3.</b> ติ๊กจบ</p>
-          <div class="row center wrap" style="margin:2px 0 0">
-            <button class="btn big" data-act="add-subject">+ เพิ่มวิชาแรก</button>
-            ${demoButtonHTML()}
-          </div>
+        <p class="welcome-col-steps">วางแผนอ่านหนังสือ ตารางสอบ และไฟล์เรียนครบในที่เดียว</p>
+        <div class="welcome-primary">
+          <button class="btn big" data-act="add-subject">+ เพิ่มวิชาแรก</button>
+          ${demoButtonHTML()}
         </div>
         <div class="welcome-split">
           <div class="welcome-col">
-            <h3>ซิงก์ข้อมูลข้ามเครื่อง</h3>
-            <p class="welcome-col-steps">☁️ ซิงก์ข้ามเครื่อง • 📁 สำรองไฟล์ใน Drive อัตโนมัติ</p>
+            <h3>ซิงก์ข้ามเครื่อง</h3>
+            <p class="welcome-col-steps">☁️ ซิงก์ข้อมูลอัตโนมัติ • 📁 สำรองไฟล์ใน Drive</p>
             ${!Sync.user
-              ? (Sync.status === 'signedout' ? `<button class="btn" data-act="login">🔑 ล็อกอินด้วย Google (แนะนำ)</button>` : `<span class="chip">${Sync.status === 'loading' ? '⏳ กำลังเชื่อมต่อ…' : '💾 เก็บในเครื่อง'}</span>`)
+              ? (Sync.status === 'signedout' ? `<button class="btn ghost small" data-act="login">🔑 ล็อกอินด้วย Google</button>` : `<span class="chip">${Sync.status === 'loading' ? '⏳ กำลังเชื่อมต่อ…' : '💾 เก็บในเครื่อง'}</span>`)
               : `<span class="chip ok">☁️ ล็อกอินแล้ว (${esc(Sync.user.email || Sync.user.displayName || 'Google')})</span>`}
           </div>
           <div class="welcome-col">
-            <h3>นำเข้าด้วย AI</h3>
-            <p class="welcome-col-steps">มีตารางเรียน/วันสอบอยู่แล้ว? แปลงแล้วอัปโหลดได้เลย</p>
+            <h3>นำเข้าตาราง</h3>
+            <p class="welcome-col-steps">มีไฟล์ตารางเรียนหรือวันสอบอยู่แล้ว? นำเข้าได้ทันที</p>
             <div class="row center wrap">
-              <label class="btn" style="cursor:pointer">⬆️ Import (.json)<input type="file" accept=".json" data-chg="import" hidden></label>
+              <label class="btn ghost small" style="cursor:pointer">⬆️ Import (.json)<input type="file" accept=".json" data-chg="import" hidden></label>
             </div>
             <button type="button" class="link ai-guide-btn" data-act="open-ai-import-guide">✨ วิธีให้ AI แปลงตาราง →</button>
           </div>
         </div>
       </section>`;
     }
-    const exams = upcomingExams();
+    const exams = upcomingExams(now);
     const today = planForDate(t);
-    const overdue = DB.plan.filter(p => !p.done && p.date < t);
     const soonTasks = DB.tasks.filter(x => !x.done && x.date >= t && x.date <= addDays(t, 7)).sort((a, b) => a.date.localeCompare(b.date));
     const ws = App.statWeek || weekStart(t);
     const curWs = weekStart(t);
     const week = [...Array(7)].map((_, i) => { const d = addDays(ws, i); return { label: TH_DAYS[parseDate(d).getDay()], value: minutesOn(d), hl: d === t }; });
     const weekTotal = week.reduce((a, d) => a + d.value, 0);
-    const dow = new Date().getDay();
     const todayClasses = classesOnDate(t);
-    const todayExams = DB.subjects.filter(s => s.examDate === t);
+    const todayClassesHidden = isClassesHiddenByExam(t);
+    const todayExams = examsOnDate(t, now);
     const todayTasks = DB.tasks.filter(x => x.date === t).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
     const pendingTasks = DB.tasks.filter(x => !x.done).sort((a, b) => (a.date || '9999-99-99').localeCompare(b.date || '9999-99-99') || (a.time || '').localeCompare(b.time || ''));
-    const nextPendingTask = pendingTasks[0];
     const todayListCount = todayExams.length + todayClasses.length + today.length + todayTasks.length;
 
     const totCh = DB.subjects.reduce((a, s) => a + subjectProgress(s).total, 0);
     const doneCh = DB.subjects.reduce((a, s) => a + subjectProgress(s).done, 0);
     const overallPct = totCh ? Math.round(doneCh / totCh * 100) : 0;
-    const nextEx = exams[0];
-    const nextDays = nextEx ? daysBetween(t, nextEx.examDate) : null;
-    const todayMin = minutesOn(t);
-    const todayHrs = (todayMin / 60).toFixed(1).replace(/\.0$/, '');
-    const dynGoal = effectiveDailyGoalMin();
-    const goalHrs = Math.max(1, Math.round(dynGoal.min / 60));
-    const todayHrPct = Math.min(100, Math.round((todayMin / Math.max(1, dynGoal.min)) * 100));
-    const pendingCount = DB.tasks.filter(x => !x.done).length;
-    const pendingPct = Math.min(100, pendingCount * 15);
+    const nextEx = exams[0] || null;
+    const workMin = Math.max(1, Number(DB.prefs?.pomo?.work) || 25);
+    const startTimerTxt = Timer.running ? 'กำลังจับเวลา · ไปตัวจับเวลา' : `เริ่มจับเวลา ${workMin} นาที`;
+
+    // Determine next recommended chapter from upcoming exams (same exam rule!)
+    const upcomingSubIds = new Set(exams.map(r => r.subjectId));
+    const hasPassedExamOnly = sid => {
+      const s = subjectById(sid);
+      if (!s) return false;
+      const rounds = subjectExams(s);
+      return rounds.length > 0 && !upcomingSubIds.has(sid);
+    };
+    let recSub = null, recCh = null;
+    for (const r of exams) {
+      const s = subjectById(r.subjectId);
+      const ch = s?.chapters?.find(c => !c.done);
+      if (s && ch) { recSub = s; recCh = ch; break; }
+    }
+    if (!recCh) {
+      for (const s of DB.subjects) {
+        if (hasPassedExamOnly(s.id)) continue;
+        const ch = (s.chapters || []).find(c => !c.done);
+        if (ch) { recSub = s; recCh = ch; break; }
+      }
+    }
 
     // Mini Calendar for current month
     const nowD = parseDate(t);
@@ -818,24 +873,20 @@ const Views = {
       const iso = `${yr}-${pad(mo + 1)}-${pad(d)}`;
       const hasPlan = DB.plan.some(p => p.date === iso);
       const hasTask = DB.tasks.some(x => x.date === iso);
-      const hasExam = DB.subjects.some(s => s.examDate === iso);
+      const hasExam = examsOnDate(iso, now).length > 0;
       calCells.push({ day: d, muted: false, iso, isToday: iso === t, hasPlan, hasTask, hasExam });
     }
     let nextDay = 1;
     while (calCells.length % 7 !== 0) calCells.push({ day: nextDay++, muted: true, iso: '' });
 
-    // Today's combined todo items (up to 4)
-    const todayTodos = [
-      ...today.map(p => ({ kind: 'plan', item: p })),
-      ...soonTasks.map(x => ({ kind: 'task', item: x }))
-    ].slice(0, 4);
-
-    // 7-day forecast strip
-    const forecast = [...Array(7)].map((_, i) => {
+    // 7-day Overview (รวม งาน, วันสอบ, แผนอ่าน แยกตามวันพร้อมชนิดรายการ)
+    const overview7 = [...Array(7)].map((_, i) => {
       const d = addDays(t, i);
-      const cnt = planForDate(d).length + DB.tasks.filter(x => x.date === d).length;
-      const lbl = i === 0 ? 'วันนี้' : i === 1 ? 'พรุ่งนี้' : TH_DAYS[parseDate(d).getDay()];
-      return { d, lbl, cnt, isToday: i === 0 };
+      const dExams = examsOnDate(d, now);
+      const dTasks = DB.tasks.filter(x => x.date === d);
+      const dPlans = planForDate(d);
+      const lbl = i === 0 ? 'วันนี้' : i === 1 ? 'พรุ่งนี้' : `${TH_DAYS[parseDate(d).getDay()]} ${fmtDate(d)}`;
+      return { d, lbl, isToday: i === 0, exams: dExams, tasks: dTasks, plans: dPlans, total: dExams.length + dTasks.length + dPlans.length };
     });
 
     // Sparkline SVG points for 7-day week minutes
@@ -852,105 +903,145 @@ const Views = {
     const isFootball = theme === 'navy';
     const isManU = theme === 'manutd';
     const isMono = isMinimalTheme(theme);
-    const urgentExams = exams.filter(s => daysBetween(t, s.examDate) <= 7);
-    const readinessSubs = urgentExams.length ? urgentExams : exams.slice(0, 3);
-    const readinessHTML = readinessSubs.length ? `
-    <section class="card ref-readiness">
-      <div class="card-head">
-        <h2>${ico('target', 17)} ความพร้อมก่อนสอบแยกวิชา</h2>
-        ${urgentExams.length ? `<span class="chip warn">ใกล้สอบ ≤ 7 วัน (${urgentExams.length} วิชา)</span>` : `<span class="chip">${readinessSubs.length} วิชาถัดไป</span>`}
-      </div>
-      <div class="readiness-grid">
-        ${readinessSubs.map(s => {
-          const dLeft = daysBetween(t, s.examDate);
-          const p = subjectProgress(s);
-          const col = safeColor(s.color);
-          return `<div class="readiness-item" style="--c:${col}">
-            <div class="readiness-top">
-              <button type="button" class="readiness-name" data-act="open-subject" data-id="${s.id}" title="ดูรายละเอียดวิชา">
-                <span class="readiness-dot" style="background:${col}"></span>
-                <b>${esc(s.name)}</b>
-              </button>
-              <span class="chip ${dLeft <= 3 ? 'err' : dLeft <= 7 ? 'warn' : ''}">${dLeft === 0 ? 'สอบวันนี้!' : `อีก ${dLeft} วัน`}</span>
-            </div>
-            <div class="readiness-mid">
-              ${progressBar(p.pct, col)}
-              <div class="readiness-meta">
-                <small class="muted">${p.done}/${p.total} บท · <b>${p.pct}%</b></small>
-                <button type="button" class="btn small readiness-go" data-act="smart-focus" data-sid="${s.id}">${ico('play', 12)} อ่านเลย</button>
-              </div>
-            </div>
-          </div>`;
-        }).join('')}
-      </div>
-    </section>` : '';
+
+    // Deduplicated readiness list (upcoming exams, unique per subject)
+    const seenRead = new Set();
+    const readinessRounds = exams.filter(r => { if (seenRead.has(r.subjectId)) return false; seenRead.add(r.subjectId); return true; }).slice(0, 4);
 
     const weakChapters = [];
     DB.subjects.forEach(s => {
+      if (hasPassedExamOnly(s.id)) return;
+      const nx = nextExamForSubject(s, now);
       (s.chapters || []).forEach(c => {
         const cf = Number(c.confidence) || 0;
-        if (cf === 1 || cf === 2) weakChapters.push({ s, c, cf, ex: s.examDate || '9999-99-99' });
+        if (cf === 1 || cf === 2) weakChapters.push({ s, c, cf, ex: nx?.examDate || '9999-99-99' });
       });
     });
     weakChapters.sort((a, b) => a.cf - b.cf || a.ex.localeCompare(b.ex));
-    const weakHTML = weakChapters.length ? `
-    <section class="card ref-weak">
-      <div class="card-head">
-        <h2>${ico('alert', 17)} บทที่ควรทบทวนด่วน</h2>
-        <span class="chip err">${weakChapters.length} บท (ความมั่นใจ 1–2/5)</span>
-      </div>
-      <div class="weak-list">
-        ${weakChapters.slice(0, 6).map(({ s, c, cf }) => `<div class="weak-item">
-          <span class="conf-badge" data-conf="${cf}">${cf === 1 ? '🔴 1/5' : '🟠 2/5'}</span>
-          <span class="grow"><b>${esc(c.title)}</b> <small class="muted">· ${esc(s.name)}</small></span>
-          <button type="button" class="btn small ghost" data-act="spaced-review" data-sid="${s.id}" data-cid="${c.id}" title="นัดทบทวนซ้ำ +1/+3/+7 วัน">🔁 นัดทวน</button>
-          <button type="button" class="btn small ghost" data-act="open-subject" data-id="${s.id}">เปิดบท</button>
-          <button type="button" class="btn small" data-act="smart-focus" data-sid="${s.id}">${ico('play', 12)} ทบทวน</button>
-        </div>`).join('')}
-      </div>
-    </section>` : '';
 
     return `
-    <div class="ref-row1">
-      <section class="card ref-banner ${isFootball ? 'is-football' : isManU ? 'is-manutd' : ''}" data-act="all-exams" style="cursor:pointer" title="กดเพื่อดูนับถอยหลังสอบทั้งหมด">
-        ${isFootball ? `<img class="banner-crest" src="assets/madrid-crest.png" alt="" aria-hidden="true">` : isManU ? `<img class="banner-crest" src="assets/manutd-crest.png" alt="" aria-hidden="true">` : ''}
-        <div class="banner-ic" aria-hidden="true">${ico('target', 24)}</div>
-        <div class="ref-banner-body">
-          <div class="ref-banner-title"><span>เป้าหมายหลักของคุณ</span></div>
-          <h2>${nextEx ? `${esc(nextEx.name)} · อีก ${nextDays} วันสอบ` : 'อ่านหนังสือให้ครบตามเป้า'}</h2>
-          <p class="banner-sub">${DB.subjects.length} วิชา · อ่านจบแล้ว ${doneCh}/${totCh} บท (${overallPct}%)</p>
-          <button class="btn small ref-cta" data-act="go" data-tab="plan">ดูแผนทั้งหมด →</button>
+    <!-- 1. วันนี้ต้องทำอะไร → 2. สอบอะไรถัดไป → 3. อ่านบทไหนต่อ -->
+    <div class="home-top-grid">
+      <section class="card ref-todos home-today-card">
+        <div class="card-head">
+          <h2>${ico('check', 17)} วันนี้ต้องทำอะไร</h2>
+          <span class="chip accent">${todayListCount} รายการ</span>
         </div>
-        ${isMono ? '' : `<img class="${isFootball || isManU ? 'bento-mascot ronaldo-hero' : 'bento-mascot'}" src="${isFootball ? 'assets/ronaldo-cutout.png' : isManU ? 'assets/bruno-cutout.png' : 'assets/coach-hero-real.webp'}" alt="${isFootball ? 'Cristiano Ronaldo' : isManU ? 'Bruno Fernandes' : 'อู๊ด'}">`}
-      </section>
-
-      <section class="card ref-todos ref-pending-top">
-        <div class="card-head" style="margin-bottom:6px">
-          <h2 style="cursor:pointer" data-act="open-pending" title="กดเพื่อขยายดูทั้งหมด">${ico('book', 17)} งานที่ค้าง</h2>
-          <button class="mini-btn" data-act="add-task" data-date="${t}" title="เพิ่มงาน">+ เพิ่มงาน</button>
-          <span class="chip accent">${pendingTasks.length} รายการ</span>
-        </div>
+        ${todayClassesHidden ? `<div class="exam-hide-notice"><span>📚 ซ่อนคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>` : (App.calShowClasses && (DB.classes || []).length && examCutoffDate() && t >= examCutoffDate() ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '')}
+        <form class="quick-add-row" data-form="quick-todo">
+          <input name="title" type="text" placeholder="+ พิมพ์ชื่องานวันนี้แล้วกด Enter..." maxlength="200" aria-label="เพิ่มงานวันนี้แบบด่วน">
+          <button type="submit" class="mini-btn quick-add-btn" aria-label="เพิ่ม">${ico('plus', 16)}</button>
+        </form>
         <div class="ref-todo-list">
-          ${pendingTasks.length ? pendingTasks.map(x => taskItemHTML(x, x.type === 'event' ? '<span class="todo-cat cat-ev">กิจกรรม</span>' : '<span class="todo-cat cat-hw">งาน</span>')).join('')
-            : empty(ico('check', 22), 'ไม่มีงานค้างแล้ว!')}
+          ${todayListCount ? [
+            ...todayExams.map(r => `<div class="item ${r.examStatus.isUpcoming ? '' : 'done'}" style="cursor:pointer" data-act="open-subject" data-id="${r.subjectId}">
+              <span class="todo-cat cht-exam">สอบ</span>
+              ${tag(r.subjectId)}
+              <span class="grow"><b>${r.examTime ? esc(r.examTime) + (r.examEndTime ? '–' + esc(r.examEndTime) : '') : 'ยังไม่ระบุเวลา'}</b>${r.examLabel ? ` · ${esc(r.examLabel)}` : ''}${roomText(r.room) ? ` · ห้อง ${esc(roomText(r.room))}` : ''}${!r.examStatus.isUpcoming ? ` <span class="chip">${esc(r.examStatus.shortLabel)}</span>` : ''}</span>
+            </div>`),
+            ...todayClasses.map(c => `<div class="item" style="cursor:pointer" data-act="go-timetable">
+              <span class="todo-cat cht-cls" style="--c:${classColor(c)}">เรียน</span>
+              <span class="tag" style="--c:${classColor(c)}">${esc(className(c))}</span>
+              <span class="grow"><b>${esc(c.start)}${c.end ? '–' + esc(c.end) : ''}</b>${c.room ? ` <small class="muted">· ${esc(c.room)}</small>` : ''}</span>
+            </div>`),
+            ...today.map(p => planItemHTML(p, false, '<span class="todo-cat cat-plan">อ่านหนังสือ</span>')),
+            ...todayTasks.map(x => taskItemHTML(x, x.type === 'event' ? '<span class="todo-cat cat-ev">กิจกรรม</span>' : '<span class="todo-cat cat-hw">งาน</span>'))
+          ].join('') : empty(isFootball || isManU || isMono ? ico('check', 26) : '', 'วันนี้ยังไม่มีรายการ', '', isFootball || isManU || isMono ? '' : 'assets/coach-action.webp')}
+        </div>
+        <div class="ref-todo-foot row between" style="margin-bottom:0">
+          <button class="btn ghost small" data-act="open-pending">งานที่ค้าง (${pendingTasks.length})</button>
+          <button class="btn ghost small" data-act="go" data-tab="plan">ดูทั้งหมด →</button>
         </div>
       </section>
 
-      <section class="card ref-kpi">
-        <div class="kpi-ic kpi-indigo">${ico('calendar', 17)}</div>
-        <div class="kpi-lbl">สอบวิชาถัดไป</div>
-        <div class="kpi-val stat-num">${nextEx ? esc(fmtDate(nextEx.examDate)) : '—'}</div>
-        <div class="muted small">${nextEx ? esc(nextEx.name) : 'ยังไม่มีวันสอบ'}</div>
-      </section>
+      <div class="home-right-col">
+        <!-- 2. สอบอะไรถัดไป (รวมเป้าหมาย + สอบถัดไป + ความพร้อม ไม่ซ้ำซ้อน) -->
+        <section class="card ref-banner home-exam-card ${isFootball ? 'is-football' : isManU ? 'is-manutd' : ''}">
+          ${isFootball ? `<img class="banner-crest" src="assets/madrid-crest.png" alt="" aria-hidden="true">` : isManU ? `<img class="banner-crest" src="assets/manutd-crest.png" alt="" aria-hidden="true">` : ''}
+          <div class="ref-banner-body">
+            <div class="card-head" style="margin-bottom:6px">
+              <h2>${ico('target', 17)} สอบอะไรถัดไป</h2>
+              <button type="button" class="mini-btn" data-act="all-exams">ทั้งหมด (${exams.length})</button>
+            </div>
+            ${nextEx ? (() => {
+              const p = subjectProgress(nextEx);
+              const st = nextEx.examStatus;
+              return `<div class="home-next-exam-main" data-act="open-subject" data-id="${nextEx.subjectId}" style="cursor:pointer">
+                <div class="row between wrap" style="margin:0 0 4px;gap:6px">
+                  <b class="home-next-exam-name" style="color:${safeColor(nextEx.color)}">${esc(nextEx.name)}${nextEx.examLabel ? ` (${esc(nextEx.examLabel)})` : ''}</b>
+                  <span class="chip ${st.daysLeft <= 3 ? 'err' : st.daysLeft <= 7 ? 'warn' : 'accent'}">${esc(st.label)}</span>
+                </div>
+                <div class="muted small" style="margin-bottom:8px">${fmtDateLong(nextEx.examDate)} · ${nextEx.examTime ? esc(nextEx.examTime) + (nextEx.examEndTime ? '–' + esc(nextEx.examEndTime) : '') : 'ยังไม่ระบุเวลา'}${roomText(nextEx.room) ? ' · ห้อง ' + esc(roomText(nextEx.room)) : ''}</div>
+                <div class="prog-top"><span>ความพร้อมวิชานี้</span><span>${p.done}/${p.total} บท (${p.pct}%)</span></div>
+                ${progressBar(p.pct, nextEx.color)}
+              </div>`;
+            })() : `<div class="home-no-exam">
+              <p class="muted small" style="margin:4px 0 10px">ไม่มีสอบถัดไปที่กำลังจะมาถึง</p>
+              <button type="button" class="btn small ghost" data-act="go-timetable">ไปตารางสอบ →</button>
+            </div>`}
+            ${readinessRounds.length > 1 ? `<div class="home-more-exams">
+              ${readinessRounds.slice(1).map(r => {
+                const p = subjectProgress(r);
+                return `<button type="button" class="home-mini-exam" data-act="open-subject" data-id="${r.subjectId}">
+                  <span class="readiness-dot" style="background:${safeColor(r.color)}"></span>
+                  <span class="grow">${esc(r.name)}</span>
+                  <small class="muted">${p.pct}%</small>
+                  <span class="chip">${esc(r.examStatus.shortLabel)}</span>
+                </button>`;
+              }).join('')}
+            </div>` : ''}
+          </div>
+          ${isMono ? '' : `<img class="${isFootball || isManU ? 'bento-mascot ronaldo-hero' : 'bento-mascot'}" src="${isFootball ? 'assets/ronaldo-cutout.png' : isManU ? 'assets/bruno-cutout.png' : 'assets/coach-hero-real.webp'}" alt="${isFootball ? 'Cristiano Ronaldo' : isManU ? 'Bruno Fernandes' : 'อู๊ด'}">`}
+        </section>
 
-      <section class="card ref-kpi">
-        <div class="kpi-ic kpi-green">${ico('clock', 17)}</div>
-        <div class="kpi-lbl">เวลาอ่านวันนี้</div>
-        <div class="kpi-val stat-num">${todayHrs} <small>/ ${goalHrs} ชม.</small></div>
-        <div class="bar-bg"><div class="bar-fill kpi-bar-green" style="width:${todayHrPct}%"></div></div>
-      </section>
+        <!-- 3. อ่านบทไหนต่อ -->
+        <section class="card home-next-ch-card">
+          <div class="card-head" style="margin-bottom:8px">
+            <h2>${ico('book', 17)} อ่านบทไหนต่อ</h2>
+            <span class="muted small">รวม ${doneCh}/${totCh} บท (${overallPct}%)</span>
+          </div>
+          ${recSub && recCh ? `<div class="home-rec-ch">
+            <div style="margin-bottom:8px">
+              <span class="tag" style="--c:${safeColor(recSub.color)}">${esc(recSub.name)}</span>
+              <div class="home-rec-title">${esc(recCh.title)}</div>
+              ${recCh.pin ? `<small class="muted">📌 ${esc(recCh.pin)}</small>` : ''}
+            </div>
+            <div class="row wrap" style="margin:0;gap:6px">
+              <button type="button" class="btn small" data-act="smart-focus" data-sid="${recSub.id}" data-cid="${recCh.id}">${ico('play', 12)} ${startTimerTxt}</button>
+              <button type="button" class="btn small ghost" data-act="open-chapter" data-sid="${recSub.id}" data-cid="${recCh.id}">เปิดบทถัดไป</button>
+              <button type="button" class="btn small ghost" data-act="chapter-open-doc" data-sid="${recSub.id}" data-cid="${recCh.id}">📄 เปิดเอกสาร</button>
+            </div>
+          </div>` : `<p class="muted small" style="margin:4px 0">${totCh ? 'อ่านครบทุกบทที่กำลังจะสอบแล้ว! พร้อมทบทวนได้เลย 🎉' : 'ยังไม่มีบทเรียน — ไปเพิ่มบทในหน้าวิชาได้เลย'}</p>`}
+          ${weakChapters.length ? `<div class="home-weak-strip">
+            <small class="muted">ควรทบทวนด่วน:</small>
+            ${weakChapters.slice(0, 2).map(({ s, c, cf }) => `<button type="button" class="chip" data-act="open-chapter" data-sid="${s.id}" data-cid="${c.id}">${cf === 1 ? '🔴' : '🟠'} ${esc(c.title)}</button>`).join('')}
+          </div>` : ''}
+        </section>
+      </div>
     </div>
 
+    <!-- ภาพรวม 7 วัน (รวม งาน, วันสอบ, แผนอ่าน แยกตามวันพร้อมชนิดรายการ) -->
+    <section class="card ref-overview7">
+      <div class="card-head">
+        <h2>${ico('calendar', 17)} ภาพรวม 7 วัน</h2>
+        <button class="mini-btn" data-act="go" data-tab="plan">ดูทั้งหมด →</button>
+      </div>
+      <div class="overview7-grid">
+        ${overview7.map(day => `<button type="button" class="ov7-day ${day.isToday ? 'is-today' : ''}" data-act="cal-day" data-date="${day.d}">
+          <div class="ov7-head"><b>${day.lbl}</b><small class="muted">${day.total ? `${day.total} รายการ` : ''}</small></div>
+          <div class="ov7-items">
+            ${day.total === 0 ? '<span class="ov7-empty">ไม่มีรายการ</span>' : [
+              ...day.exams.map(r => `<span class="ov7-pill is-exam" style="--c:${safeColor(r.color)}">🎯 สอบ: ${esc(r.name)}${!r.examStatus.isUpcoming ? ` (${esc(r.examStatus.shortLabel)})` : ''}</span>`),
+              ...day.tasks.slice(0, 2).map(x => `<span class="ov7-pill ${x.type === 'event' ? 'is-ev' : 'is-hw'}">${x.type === 'event' ? '📌 กิจกรรม' : '📝 งาน'}: ${esc(x.title)}</span>`),
+              ...day.plans.slice(0, 2).map(p => `<span class="ov7-pill is-plan">📖 แผนอ่าน: ${esc(p.title)}</span>`),
+            ].slice(0, 4).join('')}
+            ${day.total > 4 ? `<small class="muted">+อีก ${day.total - 4} รายการ</small>` : ''}
+          </div>
+        </button>`).join('')}
+      </div>
+    </section>
+
+    <!-- ปฏิทิน, กราฟและสถิติ, Pomodoro, AI -->
     <div class="ref-row2">
       <section class="card ref-cal">
         <div class="card-head">
@@ -971,37 +1062,6 @@ const Views = {
           <button type="button" class="mc-legend-btn" data-act="tag-colors" title="คลิกเพื่อเปลี่ยนสีแท็ก"><i class="d-blue"></i> อ่านหนังสือ</button>
           <button type="button" class="mc-legend-btn" data-act="tag-colors" title="คลิกเพื่อเปลี่ยนสีแท็ก"><i class="d-purple"></i> วันสอบ</button>
           <button type="button" class="mc-legend-btn" data-act="tag-colors" title="คลิกเพื่อเปลี่ยนสีแท็ก"><i class="d-amber"></i> งาน</button>
-        </div>
-      </section>
-
-      <section class="card ref-todos">
-        <div class="card-head">
-          <h2>${ico('check', 17)} Today list</h2>
-          <button class="mini-btn" data-act="add-todo" data-date="${t}" title="เพิ่มสิ่งที่ต้องทำ">+ สิ่งที่ต้องทำ</button>
-          <span class="chip accent">${todayListCount} รายการ</span>
-        </div>
-        <form class="quick-add-row" data-form="quick-todo">
-          <input name="title" type="text" placeholder="+ พิมพ์ชื่องานวันนี้แล้วกด Enter..." maxlength="200" aria-label="เพิ่มงานวันนี้แบบด่วน">
-          <button type="submit" class="mini-btn quick-add-btn" aria-label="เพิ่ม">${ico('plus', 16)}</button>
-        </form>
-        <div class="ref-todo-list">
-          ${todayListCount ? [
-            ...todayExams.map(s => `<div class="item" style="cursor:pointer" data-act="open-subject" data-id="${s.id}">
-              <span class="todo-cat cht-exam">สอบ</span>
-              ${tag(s.id)}
-              <span class="grow">${s.examTime ? `<b>${esc(s.examTime)}</b> ` : ''}${roomText(s.room) ? `ห้อง ${esc(roomText(s.room))}` : 'วันสอบ'}</span>
-            </div>`),
-            ...todayClasses.map(c => `<div class="item" style="cursor:pointer" data-act="go-timetable">
-              <span class="todo-cat cht-cls" style="--c:${classColor(c)}">เรียน</span>
-              <span class="tag" style="--c:${classColor(c)}">${esc(className(c))}</span>
-              <span class="grow"><b>${esc(c.start)}${c.end ? '–' + esc(c.end) : ''}</b>${c.room ? ` <small class="muted">· ${esc(c.room)}</small>` : ''}</span>
-            </div>`),
-            ...today.map(p => planItemHTML(p, false, '<span class="todo-cat cat-plan">อ่านหนังสือ</span>')),
-            ...todayTasks.map(x => taskItemHTML(x, x.type === 'event' ? '<span class="todo-cat cat-ev">กิจกรรม</span>' : '<span class="todo-cat cat-hw">งาน</span>'))
-          ].join('') : empty(isFootball || isManU || isMono ? ico('check', 30) : '', 'วันนี้ยังไม่มีรายการ', '', isFootball || isManU || isMono ? '' : 'assets/coach-action.webp')}
-        </div>
-        <div class="ref-todo-foot">
-          <button class="btn ghost full" data-act="go" data-tab="plan">ดูทั้งหมด →</button>
         </div>
       </section>
 
@@ -1032,24 +1092,6 @@ const Views = {
         </svg>
         <div class="spark-days">${week.map(w => `<span>${w.label}</span>`).join('')}</div>
       </section>
-    </div>
-
-    ${readinessHTML}
-    ${weakHTML}
-
-    <div class="ref-row3">
-      <section class="card ref-sched">
-        <div class="card-head">
-          <h2>${ico('book', 17)} สิ่งที่ต้องทำ 7 วันข้างหน้า</h2>
-          <button class="mini-btn" data-act="go" data-tab="plan">ดูทั้งหมด →</button>
-        </div>
-        <div class="forecast-grid">
-          ${forecast.map(f => `<button type="button" class="fc-pill ${f.isToday ? 'active' : ''}" data-act="cal-day" data-date="${f.d}">
-            <small>${f.lbl}</small>
-            <b>${f.cnt ? `${f.cnt} รายการ` : 'ว่าง'}</b>
-          </button>`).join('')}
-        </div>
-      </section>
 
       <section class="card ref-pomo">
         <div class="card-head">
@@ -1070,21 +1112,21 @@ const Views = {
           </div>
         </div>
       </section>
+    </div>
 
-      <section class="card ref-ai">
-        <div class="card-head">
-          <h2>${ico('sparkles', 17)} AI Assistant</h2>
-          <span class="chip accent">${aiTabLabel()}</span>
+    <section class="card ref-ai" style="margin-top:14px">
+      <div class="card-head">
+        <h2>${ico('sparkles', 17)} AI Assistant</h2>
+        <span class="chip accent">${aiTabLabel()}</span>
+      </div>
+      <div class="ref-ai-body">
+        ${isFootball ? `<img class="ref-ai-kylian" src="assets/kylian-chat.png" alt="Kylian">` : isManU ? `<img class="ref-ai-kylian manutd" src="assets/marcus-chat.png" alt="Dr.Marcus">` : isMono ? `<div class="ai-crest-badge">${ico('sparkles', 28)}</div>` : `<img src="assets/ooo-chat.webp" alt="อู๊ดเอไอ">`}
+        <div class="ref-ai-txt">
+          <p>พร้อมลุยต่อไหมครับ? วันนี้มี <b>${today.length + soonTasks.length}</b> งานรอคุณอยู่!</p>
+          <button class="btn small" data-act="go" data-tab="ai">คุยกับ AI →</button>
         </div>
-        <div class="ref-ai-body">
-          ${isFootball ? `<img class="ref-ai-kylian" src="assets/kylian-chat.png" alt="Kylian">` : isManU ? `<img class="ref-ai-kylian manutd" src="assets/marcus-chat.png" alt="Dr.Marcus">` : isMono ? `<div class="ai-crest-badge">${ico('sparkles', 28)}</div>` : `<img src="assets/ooo-chat.webp" alt="อู๊ดเอไอ">`}
-          <div class="ref-ai-txt">
-            <p>พร้อมลุยต่อไหมครับ? วันนี้มี <b>${today.length + soonTasks.length}</b> งานรอคุณอยู่!</p>
-            <button class="btn small full" data-act="go" data-tab="ai">คุยกับ AI →</button>
-          </div>
-        </div>
-      </section>
-    </div>`;
+      </div>
+    </section>`;
   },
 
   plan(embedded = false) {
@@ -1100,7 +1142,7 @@ const Views = {
     const pastTasks = DB.tasks.filter(x => x.date < t && x.done && bySub(x)).map(x => ({ kind: 'task', item: x }));
     const past = [...pastPlans, ...pastTasks].sort((a, b) => b.item.date.localeCompare(a.item.date));
     const dates = [...new Set([...futurePlans.map(p => p.date), ...futureTasks.map(x => x.date)])];
-    DB.subjects.forEach(s => { if (s.examDate && s.examDate >= t && (!subF || s.id === subF) && !dates.includes(s.examDate)) dates.push(s.examDate); });
+    allExamRounds().forEach(r => { if (r.examDate >= t && (!subF || r.subjectId === subF) && !dates.includes(r.examDate)) dates.push(r.examDate); });
     dates.sort();
     const filterBar = DB.subjects.length ? `<div class="folder-bar" style="margin-bottom:12px">
       <button type="button" class="chip ${!subF ? 'accent' : ''}" data-act="todo-filter" data-sid="">ทั้งหมด</button>
@@ -1115,7 +1157,7 @@ const Views = {
       : taskItemHTML(entry.item, entry.item.type === 'event' ? '<span class="todo-cat cat-ev">กิจกรรม</span>' : '<span class="todo-cat cat-hw">งาน</span>');
     const day = d => {
       const items = planForDate(d).filter(bySub);
-      const exams = DB.subjects.filter(s => s.examDate === d && (!subF || s.id === subF));
+      const exams = examsOnDate(d).filter(r => !subF || r.subjectId === subF);
       const dayTasks = DB.tasks.filter(x => x.date === d && bySub(x)).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
       const n = daysBetween(t, d);
       return `<div class="day-group ${d === t ? 'is-today' : ''}">
@@ -1127,9 +1169,10 @@ const Views = {
         </div>
         ${exams.map(s => {
           const sp = splitCode(s.name);
-          return `<div class="exam-row" style="--c:${safeColor(s.color)}" data-act="open-subject" data-id="${s.id}">
-            ${s.examTime ? `<b class="exam-time">${esc(s.examTime)}</b>` : ''}
-            <span class="grow"><b>สอบ ${esc(sp.title)}</b>${sp.code ? ` <small class="muted">(${esc(sp.code)})</small>` : ''}${roomText(s.room) ? ` <small class="muted">· ห้อง ${esc(roomText(s.room))}</small>` : ''}</span>
+          const st = s.examStatus || examRoundStatus(s);
+          return `<div class="exam-row ${st.isUpcoming ? '' : 'exam-passed'}" style="--c:${safeColor(s.color)}" data-act="open-subject" data-id="${s.subjectId || s.id}">
+            <b class="exam-time">${s.examTime ? esc(s.examTime) + (s.examEndTime ? '–' + esc(s.examEndTime) : '') : 'ยังไม่ระบุเวลา'}</b>
+            <span class="grow"><b>สอบ ${esc(sp.title)}</b>${s.examLabel ? ` <small class="muted">(${esc(s.examLabel)})</small>` : ''}${sp.code ? ` <small class="muted">(${esc(sp.code)})</small>` : ''}${roomText(s.room) ? ` <small class="muted">· ห้อง ${esc(roomText(s.room))}</small>` : ''}${!st.isUpcoming ? ` <span class="chip">${esc(st.shortLabel)}</span>` : ''}</span>
           </div>`;
         }).join('')}
         ${items.map(p => planItemHTML(p, false, '<span class="todo-cat cat-plan">อ่านหนังสือ</span>')).join('')}
@@ -1156,11 +1199,13 @@ const Views = {
       <button type="button" class="btn small ghost" data-act="batch-toggle" style="margin-left:auto">เสร็จสิ้น</button>
     </div>` : '';
 
+    const selectableCount = overdue.length + futurePlans.length + futureTasks.length;
+    if (!selectableCount && App.batchMode) { App.batchMode = false; App.batchSel.clear(); }
     return `
     ${embedded ? '' : `<section class="card">
       <div class="toolbar">
         <h2 class="grow">${ico('book', 18)} To do list</h2>
-        <button type="button" class="btn small ${App.batchMode ? '' : 'ghost'}" data-act="batch-toggle">${App.batchMode ? '✓ เสร็จสิ้น' : '☑ เลือกหลายรายการ'}</button>
+        ${selectableCount > 0 ? `<button type="button" class="btn small ${App.batchMode ? '' : 'ghost'}" data-act="batch-toggle">${App.batchMode ? '✓ เสร็จสิ้น' : '☑ เลือกหลายรายการ'}</button>` : ''}
         <button class="btn" data-act="add-todo" data-date="${t}">${ico('plus', 15)} สิ่งที่ต้องทำ</button>
       </div>
     </section>`}
@@ -1169,13 +1214,45 @@ const Views = {
     <section class="card">
       ${filterBar}
       ${batchBar}
-      ${dates.length ? dates.map(day).join('') : empty('🗓️', DB.subjects.length ? 'ยังไม่มีรายการ — กด "+ สิ่งที่ต้องทำ" ด้านบนได้เลย' : 'เพิ่มวิชาก่อนนะ', DB.subjects.length ? '' : `<button class="btn" data-act="add-subject">+ เพิ่มวิชา</button>`)}
+      ${dates.length ? dates.map(day).join('') : empty('🗓️', 'ยังไม่มีรายการในรายการนี้', `<div class="row center wrap"><button class="btn" data-act="add-todo" data-date="${t}" data-kind="homework">+ เพิ่มงาน</button>${DB.subjects.length ? '' : `<button class="btn ghost" data-act="add-subject">+ เพิ่มวิชา</button>`}</div>`)}
     </section>
     ${past.length ? `<section class="card"><button class="link" data-act="toggle-past">${App.showPast ? '▾ ซ่อน' : '▸ แสดง'}รายการที่ทำเสร็จแล้ว (${past.length})</button>
       ${App.showPast ? past.map(renderTodoEntry).join('') : ''}</section>` : ''}`;
   },
 
   subjects() {
+    const now = appNow();
+    const workMin = Math.max(1, Number(DB.prefs?.pomo?.work) || 25);
+    const renderChapterRow = (s, c) => {
+      const cf = Array.isArray(c.files) ? c.files : [];
+      const wt = Number(c.weight) || 0;
+      const conf = Number(c.confidence) || 0;
+      const confMeta = CONF_LEVELS.find(x => x[0] === conf);
+      const revs = chapterReviews(s.id, c.id);
+      const pinTxt = String(c.pin || '').trim();
+      const hasTags = wt > 0 || conf > 0 || revs.length > 0;
+      const isShortPin = pinTxt.length > 0 && pinTxt.length <= 24;
+      const hasMeta = hasTags || pinTxt.length > 0;
+      return `<div class="item ch-row ${c.done ? 'done' : ''}" id="ch-${esc(s.id)}-${esc(c.id)}" tabindex="-1" data-sid="${s.id}" data-cid="${c.id}">
+        <div class="ch-head-line">
+          <input type="checkbox" class="cb ch-cb" data-act="toggle-chapter" data-sid="${s.id}" data-id="${c.id}" ${c.done ? 'checked' : ''} aria-label="ติ๊กจบบท ${esc(c.title)}">
+          <span class="ch-title-txt">${esc(c.title)}</span>
+          <span class="ch-head-acts">
+            <button type="button" class="ch-ico-btn ${cf.length ? 'has' : ''}" data-act="chapter-open-doc" data-sid="${s.id}" data-id="${c.id}" title="${cf.length ? `เปิดเอกสารในบทนี้ (${cf.length})` : 'เปิดไฟล์ของวิชานี้'}" aria-label="เปิดเอกสาร ${esc(c.title)}">${ico('paperclip', 14)}${cf.length ? `<span class="ch-fc-badge">${cf.length}</span>` : ''}</button>
+            <button type="button" class="ch-ico-btn ch-more-btn" data-act="ch-menu" data-sid="${s.id}" data-id="${c.id}" title="ตัวเลือกบท" aria-label="เมนูบท ${esc(c.title)}">⋮</button>
+          </span>
+        </div>
+        ${hasMeta ? `<div class="ch-meta-block">
+          ${(hasTags || isShortPin) ? `<div class="ch-tags">
+            ${wt > 0 ? `<button type="button" class="ch-tag wt-${wt}" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}">${wt === 3 ? '🔥 ออกเยอะ' : wt === 2 ? '⚡ ปานกลาง' : '• ออกน้อย'}</button>` : ''}
+            ${conf > 0 && confMeta ? `<button type="button" class="ch-tag cf-${conf}" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}">${confMeta[1]}</button>` : ''}
+            ${revs.length ? `<button type="button" class="ch-tag sr-on" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}">🔁 ทวน ${revs.map(p => fmtDate(p.date)).join(', ')}</button>` : ''}
+            ${isShortPin ? `<button type="button" class="ch-note-chip" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}" title="แก้ไขหรือลบโน้ต">📌 ${esc(pinTxt)}</button>` : ''}
+          </div>` : ''}
+          ${pinTxt && !isShortPin ? `<button type="button" class="ch-note-box" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}" title="แก้ไขหรือลบโน้ต">📌 ${esc(pinTxt)}</button>` : ''}
+        </div>` : ''}
+      </div>`;
+    };
     return `
     <section class="card">
       <div class="toolbar subjects-bar">
@@ -1183,11 +1260,15 @@ const Views = {
         <button class="btn" data-act="add-subject">${ico('plus', 15)} เพิ่มวิชา</button>
       </div>
     </section>
-    ${DB.subjects.length ? '' : `<section class="card">${empty(ico('layers', 32), 'ยังไม่มีวิชา เพิ่มวิชาแรกกันเลย')}</section>`}
+    ${DB.subjects.length ? '' : `<section class="card">${empty(ico('layers', 32), 'ยังไม่มีวิชา เพิ่มวิชาแรกกันเลย', `<button class="btn" data-act="add-subject">+ เพิ่มวิชาแรก</button>`)}</section>`}
     <div class="subj-list">${DB.subjects.map(s => {
-      const p = subjectProgress(s), n = s.examDate ? daysBetween(todayStr(), s.examDate) : null;
+      const p = subjectProgress(s);
+      const nx = nextExamForSubject(s, now);
       const fileN = FileStore.count(s.id);
       const cls = (DB.classes || []).filter(c => c.subjectId === s.id).sort((a, b) => a.day - b.day || a.start.localeCompare(b.start));
+      const chs = s.chapters || [];
+      const nextUndone = chs.find(c => !c.done) || null;
+      const isExpanded = App.expandedSubjs.has(s.id);
       return `<section class="card subj" id="subj-${s.id}" style="--c:${safeColor(s.color)}">
         <div class="subj-head">
           <h3 class="grow">${esc(s.name)}</h3>
@@ -1195,43 +1276,25 @@ const Views = {
           <button class="mini-btn" data-act="del-subject" data-id="${s.id}" aria-label="ลบวิชา ${esc(s.name)}">${ico('trash', 15)}</button>
         </div>
         <div class="subj-meta">
-          <div class="muted small">${s.examDate ? `${ico('target', 13)} สอบ ${fmtDateLong(s.examDate)}${s.examTime ? ' · ' + esc(s.examTime) : ''}${roomText(s.room) ? ' · ห้อง ' + esc(roomText(s.room)) : ''} ${n >= 0 ? `<b class="accent-text exam-days-nowrap">${n === 0 ? '(สอบวันนี้!)' : `(อีก ${n} วัน)`}</b>` : '<i class="exam-days-nowrap">(สอบแล้ว)</i>'}` : 'ยังไม่กำหนดวันสอบ'}</div>
+          <div class="muted small">${nx ? `${ico('target', 13)} สอบ ${fmtDateLong(nx.examDate)}${nx.examTime ? ' · ' + esc(nx.examTime) + (nx.examEndTime ? '–' + esc(nx.examEndTime) : '') : ' · ยังไม่ระบุเวลา'}${roomText(nx.room) ? ' · ห้อง ' + esc(roomText(nx.room)) : ''} <b class="accent-text exam-days-nowrap">(${esc(nx.examStatus.label)})</b>` : 'ยังไม่กำหนดวันสอบ'}</div>
           ${cls.length ? `<div class="muted small" style="margin-top:2px;cursor:pointer" data-act="go-timetable" title="ดูในตารางเรียน">${ico('calendar', 13)} เรียน ${cls.map(c => `${TH_DAYS[c.day]} ${esc(c.start)}${c.end ? '–' + esc(c.end) : ''}${c.room ? ` (${esc(c.room)})` : ''}`).join(' · ')}</div>` : ''}
         </div>
         <div class="prog-top"><span>ความคืบหน้า</span><span>${p.done}/${p.total} บท (${p.pct}%)</span></div>
         ${progressBar(p.pct, s.color)}
-        <div class="chapters">${s.chapters.map(c => {
-          const cf = Array.isArray(c.files) ? c.files : [];
-          const wt = Number(c.weight) || 0;
-          const conf = Number(c.confidence) || 0;
-          const confMeta = CONF_LEVELS.find(x => x[0] === conf);
-          const revs = chapterReviews(s.id, c.id);
-          const pinTxt = String(c.pin || '').trim();
-          const hasTags = wt > 0 || conf > 0 || revs.length > 0;
-          const isShortPin = pinTxt.length > 0 && pinTxt.length <= 24;
-          const hasMeta = hasTags || pinTxt.length > 0;
-          return `<div class="item ch-row ${c.done ? 'done' : ''}" data-sid="${s.id}" data-cid="${c.id}">
-            <div class="ch-head-line">
-              <input type="checkbox" class="cb ch-cb" data-act="toggle-chapter" data-sid="${s.id}" data-id="${c.id}" ${c.done ? 'checked' : ''} aria-label="ติ๊กจบบท ${esc(c.title)}">
-              <span class="ch-title-txt">${esc(c.title)}</span>
-              <span class="ch-head-acts">
-                <button type="button" class="ch-ico-btn ${cf.length ? 'has' : ''}" data-act="chapter-files" data-sid="${s.id}" data-id="${c.id}" title="${cf.length ? `ไฟล์ในบทนี้ (${cf.length})` : 'แนบไฟล์ในบทนี้'}" aria-label="แนบไฟล์ ${esc(c.title)}">${ico('paperclip', 14)}${cf.length ? `<span class="ch-fc-badge">${cf.length}</span>` : ''}</button>
-                <button type="button" class="ch-ico-btn ch-more-btn" data-act="ch-menu" data-sid="${s.id}" data-id="${c.id}" title="ตัวเลือกบท" aria-label="เมนูบท ${esc(c.title)}">⋮</button>
-              </span>
+        ${!isExpanded ? `<div class="subj-next-box">
+          ${nextUndone ? `<div class="subj-next-row">
+            <span class="muted small">บทถัดไป:</span>
+            <b class="subj-next-title">${esc(nextUndone.title)}</b>
+            <div class="row wrap" style="margin:6px 0 0;gap:6px">
+              <button type="button" class="btn small ghost" data-act="chapter-open-doc" data-sid="${s.id}" data-id="${nextUndone.id}">📄 เปิดเอกสาร</button>
+              <button type="button" class="btn small ghost" data-act="plan-chapter" data-sid="${s.id}" data-id="${nextUndone.id}">📅 วางแผน</button>
+              <button type="button" class="btn small" data-act="smart-focus" data-sid="${s.id}" data-cid="${nextUndone.id}">${ico('play', 12)} ${Timer.running ? 'ไปตัวจับเวลา' : `เริ่มจับเวลา ${workMin} น.`}</button>
             </div>
-            ${hasMeta ? `<div class="ch-meta-block">
-              ${(hasTags || isShortPin) ? `<div class="ch-tags">
-                ${wt > 0 ? `<button type="button" class="ch-tag wt-${wt}" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}">${wt === 3 ? '🔥 ออกเยอะ' : wt === 2 ? '⚡ ปานกลาง' : '• ออกน้อย'}</button>` : ''}
-                ${conf > 0 && confMeta ? `<button type="button" class="ch-tag cf-${conf}" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}">${confMeta[1]}</button>` : ''}
-                ${revs.length ? `<button type="button" class="ch-tag sr-on" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}">🔁 ทวน ${revs.map(p => fmtDate(p.date)).join(', ')}</button>` : ''}
-                ${isShortPin ? `<button type="button" class="ch-note-chip" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}" title="แก้ไขหรือลบโน้ต">📌 ${esc(pinTxt)}</button>` : ''}
-              </div>` : ''}
-              ${pinTxt && !isShortPin ? `<button type="button" class="ch-note-box" data-act="edit-chapter" data-sid="${s.id}" data-id="${c.id}" title="แก้ไขหรือลบโน้ต">📌 ${esc(pinTxt)}</button>` : ''}
-            </div>` : ''}
-          </div>`;
-        }).join('') || '<p class="muted small">ยังไม่มีบท</p>'}</div>
+          </div>` : (chs.length ? `<p class="muted small" style="margin:8px 0 4px">✅ อ่านครบทั้ง ${chs.length} บทแล้ว</p>` : '<p class="muted small" style="margin:8px 0 4px">ยังไม่มีบทเรียน</p>')}
+        </div>` : `<div class="chapters chapters-full">${chs.map(c => renderChapterRow(s, c)).join('') || '<p class="muted small">ยังไม่มีบท</p>'}</div>`}
         <div class="row wrap subj-foot-row">
-          <button class="btn small" data-act="add-chapters" data-sid="${s.id}">${ico('plus', 14)} เพิ่มบท</button>
+          ${chs.length ? `<button type="button" class="btn small ${isExpanded ? 'ghost' : ''}" data-act="toggle-subj-ch" data-sid="${s.id}" aria-expanded="${isExpanded ? 'true' : 'false'}">${isExpanded ? '▴ ซ่อนรายการบท' : `▾ ดูทุกบท (${chs.length})`}</button>` : ''}
+          <button class="btn small ghost" data-act="add-chapters" data-sid="${s.id}">${ico('plus', 14)} เพิ่มบท</button>
           <button class="btn small ghost" data-act="files" data-sid="${s.id}">${ico('paperclip', 14)} ไฟล์ (${fileN})</button>
           ${(s.links || []).filter(l => l.pinned).slice(0, 3).map(l => `<a class="pin-link-pill" href="${esc(l.url)}" target="_blank" rel="noopener" title="${esc(l.url)}">🔗 ${esc(l.title || 'ลิงก์')}</a>`).join('')}
         </div>
@@ -1240,11 +1303,14 @@ const Views = {
   },
 
   calendar() {
-    const view = App.calView === 'exams' ? 'timetable' : App.calView === 'todo' ? 'month' : (App.calView || 'month');
+    const savedCalView = LOCAL.calView || '';
+    const defaultCalView = savedCalView || (window.innerWidth <= 720 ? 'timeline' : 'month');
+    const rawView = App.calViewPicked ? App.calView : (App.calView === 'timetable' ? 'timetable' : defaultCalView);
+    const view = rawView === 'exams' ? 'timetable' : rawView === 'todo' ? 'month' : (rawView || 'month');
     const switcher = `<section class="card"><div class="toolbar">
       <h2 class="grow">${view === 'timetable' ? `${ico('calendar', 18)} ตารางเรียน &amp; ตารางสอบ` : view === 'timeline' ? `${ico('clock', 18)} ไทม์ไลน์รายวัน` : `${ico('calendar', 18)} ปฏิทิน`}</h2>
       <div class="pills" style="margin:0">
-        <button class="pill ${view === 'month' ? 'active' : ''}" data-act="cal-view" data-v="month">ปฏิทิน</button>
+        <button class="pill ${view === 'month' ? 'active' : ''}" data-act="cal-view" data-v="month">เดือน</button>
         <button class="pill ${view === 'timeline' ? 'active' : ''}" data-act="cal-view" data-v="timeline">ไทม์ไลน์รายวัน</button>
         <button class="pill ${view === 'timetable' ? 'active' : ''}" data-act="cal-view" data-v="timetable">ตารางเรียน &amp; สอบ</button>
       </div>
@@ -1253,7 +1319,12 @@ const Views = {
     </div></section>`;
 
     if (view === 'timeline') {
-      return `${switcher}<section class="card">${timelineHTML(App.tlDate || todayStr())}</section>`;
+      const tlIso = App.tlDate || todayStr();
+      const hiddenNotice = isClassesHiddenByExam(tlIso)
+        ? `<div class="exam-hide-notice"><span>📚 ซ่อนคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>`
+        : (App.calShowClasses && (DB.classes || []).length && examCutoffDate() && tlIso >= examCutoffDate()
+          ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '');
+      return `${switcher}<section class="card">${hiddenNotice}${timelineHTML(tlIso)}</section>`;
     }
 
     if (view === 'timetable') {
@@ -1349,19 +1420,18 @@ const Views = {
       <section class="card">
         <div class="card-head"><h2>${ico('target', 18)} ตารางสอบ</h2></div>
         ${(() => {
-          const t = todayStr();
-          const withExam = DB.subjects.filter(s => s.examDate).sort((a, b) => (a.examDate + (a.examTime || '')).localeCompare(b.examDate + (b.examTime || '')));
-          return withExam.length ? withExam.map(s => {
-            const n = daysBetween(t, s.examDate);
-            const p = subjectProgress(s);
-            return `<div class="item">
-              <span class="tag" style="--c:${safeColor(s.color)};cursor:pointer" data-act="open-subject" data-id="${s.id}">${n === 0 ? 'วันนี้!' : n > 0 ? `อีก ${n} วัน` : 'สอบแล้ว'}</span>
-              <span class="grow" style="cursor:pointer" data-act="open-subject" data-id="${s.id}" title="กดเพื่อไปที่วิชานี้">
-                <b>${esc(s.name)}</b>
-                <br><small class="muted">🎯 ${fmtDateLong(s.examDate)}${s.examTime ? ' · ' + esc(s.examTime) : ''}${roomText(s.room) ? ' · ห้อง ' + esc(roomText(s.room)) : ''} · ความพร้อม <b>${p.done}/${p.total} บท (${p.pct}%)</b></small>
-                ${progressBar(p.pct, s.color)}
+          const withExam = allExamRounds();
+          return withExam.length ? withExam.map(r => {
+            const st = r.examStatus;
+            const p = subjectProgress(r);
+            return `<div class="item ${st.isUpcoming ? '' : 'done'}">
+              <span class="tag" style="--c:${safeColor(r.color)};cursor:pointer" data-act="open-subject" data-id="${r.subjectId}">${esc(st.shortLabel)}</span>
+              <span class="grow" style="cursor:pointer" data-act="open-subject" data-id="${r.subjectId}" title="กดเพื่อไปที่วิชานี้">
+                <b>${esc(r.name)}</b>${r.examLabel ? ` <small class="muted">(${esc(r.examLabel)})</small>` : ''}
+                <br><small class="muted">🎯 ${fmtDateLong(r.examDate)} · ${r.examTime ? esc(r.examTime) + (r.examEndTime ? '–' + esc(r.examEndTime) : '') : 'ยังไม่ระบุเวลา'}${roomText(r.room) ? ' · ห้อง ' + esc(roomText(r.room)) : ''} · ความพร้อม <b>${p.done}/${p.total} บท (${p.pct}%)</b></small>
+                ${progressBar(p.pct, r.color)}
               </span>
-              <button class="mini-btn" data-act="edit-subject" data-id="${s.id}" aria-label="แก้ไขวันสอบ ${esc(s.name)}">✎</button>
+              <button class="mini-btn" data-act="edit-subject" data-id="${r.subjectId}" aria-label="แก้ไขวันสอบ ${esc(r.name)}">✎</button>
             </div>`;
           }).join('') : empty('🎯', 'ยังไม่มีวิชาที่กำหนดวันสอบ', `<button class="btn small" data-act="go" data-tab="subjects">${DB.subjects.length ? 'กำหนดวันสอบ' : 'ไปเพิ่มวิชา'}</button>`);
         })()}
@@ -1375,7 +1445,7 @@ const Views = {
     for (let i = 0; i < cells; i++) {
       const d = toDateStr(new Date(y, m - 1, 1 - offset + i));
       const inMonth = d.slice(0, 7) === App.calMonth;
-      const exams = DB.subjects.filter(s => s.examDate === d);
+      const exams = examsOnDate(d);
       const tasks = DB.tasks.filter(x => x.date === d);
       const plan = DB.plan.filter(p => p.date === d);
       const dayClasses = classesOnDate(d);
@@ -1387,9 +1457,13 @@ const Views = {
         ${plan.length ? `<div class="cal-chip plan" draggable="true" data-drag-kind="plan-day" data-drag-date="${d}" title="ลากเพื่อเลื่อนแผนอ่านไปวันอื่น">📖 ${plan.filter(p => p.done).length}/${plan.length}</div>` : ''}
       </div>`;
     }
+    const calCut = examCutoffDate();
+    const monthEnd = toDateStr(new Date(y, m, 0));
+    const monthHiddenByExam = !!(calCut && monthEnd >= calCut && DB.prefs.hideClassesInExam !== false && !App.calShowClasses && (DB.classes || []).length);
     return `
     <section class="card">
       ${switcher}
+      ${monthHiddenByExam ? `<div class="exam-hide-notice"><span>📚 ซ่อนคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>` : (App.calShowClasses && calCut && monthEnd >= calCut && (DB.classes || []).length ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '')}
       <div class="toolbar">
         <button class="icon-btn" data-act="cal-nav" data-dir="-1" aria-label="เดือนก่อน">‹</button>
         <h2 class="cal-title">${TH_MONTHS_FULL[m - 1]} ${y + 543}</h2>
@@ -1421,6 +1495,10 @@ const Views = {
         <div id="timerRing" class="ring ${Timer.flowMode ? 'work' : Timer.mode}"><div class="ring-inner"><div id="timerDisplay" class="time">--:--</div>
           <div class="muted small">${Timer.flowMode ? 'จับเวลาเดินหน้าต่อเนื่อง' : `รอบที่ ${Timer.round + 1} · ${Timer.mode === 'work' ? 'ตั้งใจอ่านนะ' : 'พักสายตาหน่อย'}`}</div></div></div>
         <label class="field">อ่านวิชา<select data-chg="timer-subject">${subjectOptions(Timer.subjectId)}</select></label>
+        ${Timer.subjectId && Timer.chapterId ? (() => {
+          const ch = (subjectById(Timer.subjectId)?.chapters || []).find(c => c.id === Timer.chapterId);
+          return ch ? `<div class="row between" style="margin:-4px 0 10px;padding:6px 10px;border-radius:10px;background:var(--soft);font-size:.84rem"><span>📖 บท: <b>${esc(ch.title)}</b></span><button type="button" class="mini-btn" data-act="timer-clear-ch" title="ล้างบทที่เลือก">✕</button></div>` : '';
+        })() : ''}
         <div class="row center wrap">
           <button id="timerStartBtn" class="btn big" data-act="timer-start">${ico('play')} เริ่ม</button>
           <button class="btn ghost" data-act="timer-reset">${ico('reset')} รีเซ็ต</button>
@@ -1510,7 +1588,7 @@ const Views = {
       ${barChart(week, v => (v / 60).toFixed(1))}
     </section>
     <div class="grid2">
-      <section class="card"><h2>แยกตามวิชา (สัปดาห์นี้)</h2>
+      <section class="card"><h2>แยกตามวิชา (${fmtDateBE(ws)} – ${fmtDateBE(days[6])})</h2>
         ${perSub.map(({ s, m }) => `<div class="prog-row"><div class="prog-top"><span style="color:${safeColor(s.color)}">${esc(s.name)}</span><span class="muted">${fmtMin(m)}</span></div>${progressBar(m / maxSub * 100, s.color)}</div>`).join('')}
         ${other ? `<div class="prog-row"><div class="prog-top"><span>ทั่วไป</span><span class="muted">${fmtMin(other)}</span></div>${progressBar(other / maxSub * 100, '#aaa')}</div>` : ''}
         ${!DB.subjects.length && !other ? empty('📊', 'ยังไม่มีข้อมูล') : ''}
@@ -1796,30 +1874,37 @@ function subjectClassRowHTML(c = {}, blank = false) {
 function subjectForm(s = {}) {
   const color = s.color || SUBJECT_COLORS[DB.subjects.length % SUBJECT_COLORS.length];
   const classes = s.id ? (DB.classes || []).filter(c => c.subjectId === s.id) : [];
-  const hasExam = !!(s.examDate || s.examTime || s.room);
+  const hasExam = !!(s.examDate || s.examTime || s.examEndTime || s.room);
+  const isEdit = !!s.id;
   return `<form data-form="subject" data-id="${s.id || ''}" novalidate>
-    <label class="field">ชื่อวิชา<input name="name" required maxlength="120" value="${esc(s.name || '')}" placeholder="เช่น Managerial Accounting"></label>
-    <div class="field">
-      <div class="row" style="margin:0 0 6px;justify-content:space-between">
-        <span>ตารางเรียนประจำสัปดาห์ (ซิงก์กับปฏิทินและหน้าแรกอัตโนมัติ)</span>
-        <button type="button" class="btn small ghost" data-act="subj-cls-add">${ico('plus', 13)} เพิ่มคาบเรียน</button>
+    <label class="field">ชื่อวิชา<input name="name" required maxlength="120" value="${esc(s.name || '')}" placeholder="เช่น 2601113 PRIN ACCTG" autofocus></label>
+    <details class="form-more" ${isEdit ? 'open' : ''}>
+      <summary>${isEdit ? 'รายละเอียดวิชา (เวลาเรียน, ห้อง, วันสอบ, สี)' : '+ เพิ่มรายละเอียด (เวลาเรียน, ห้อง, วันสอบ, สี, บทเรียน)'}</summary>
+      <div style="margin-top:10px">
+        <div class="field">
+          <div class="row" style="margin:0 0 6px;justify-content:space-between">
+            <span>ตารางเรียนประจำสัปดาห์ (ซิงก์กับปฏิทินและหน้าแรกอัตโนมัติ)</span>
+            <button type="button" class="btn small ghost" data-act="subj-cls-add">${ico('plus', 13)} เพิ่มคาบเรียน</button>
+          </div>
+          <div id="subjClasses" class="subj-classes">${classes.length ? classes.map(c => subjectClassRowHTML(c)).join('') : subjectClassRowHTML({}, true)}</div>
+        </div>
+        <div class="field">
+          <div class="row" style="margin:0 0 6px;justify-content:space-between">
+            <span>วันสอบ (ไม่บังคับ)</span>
+            <button type="button" class="btn small ghost" data-act="subj-exam-toggle" id="subjExamToggle">${hasExam ? 'ซ่อนวันสอบ' : `${ico('plus', 13)} เพิ่มวันสอบ`}</button>
+          </div>
+          <div id="subjExamFields" class="exam-fields-grid" ${hasExam ? '' : 'hidden'}>
+            ${dateField('วันสอบ', 'examDate', s.examDate || '')}
+            <label class="field">เวลาเริ่มสอบ${time24HTML('examTime', s.examTime || '', { aria: 'เวลาเริ่มสอบ' })}</label>
+            <label class="field">เวลาเลิกสอบ <small class="muted">(ไม่บังคับ)</small>${time24HTML('examEndTime', s.examEndTime || '', { aria: 'เวลาเลิกสอบ' })}</label>
+            <label class="field">ห้องสอบ / หมายเหตุ<input name="room" value="${esc(s.room || '')}" placeholder="เช่น ห้อง 301"></label>
+          </div>
+        </div>
+        <div class="field">สี<div class="colors">${SUBJECT_COLORS.map((c, i) => `<label class="color-dot" style="--c:${c}" aria-label="เลือกสีที่ ${i + 1}"><input type="radio" name="color" value="${c}" ${c === color ? 'checked' : ''} aria-label="เลือกสีที่ ${i + 1}"><span></span></label>`).join('')}
+          <label class="color-dot color-rgb ${!SUBJECT_COLORS.includes(color) ? 'is-custom' : ''}" style="--c:${color}" title="เลือกสี RGB เอง" aria-label="เลือกสี RGB เอง"><input type="color" name="customColor" value="${color}" data-chg="custom-color"><span></span></label></div></div>
+        ${isEdit ? '' : `<label class="field">บท/หัวข้อ (บรรทัดละ 1 บท, ใส่ทีหลังก็ได้)<textarea name="chapters" rows="4" placeholder="Ch1 Introduction&#10;Ch2 Cost behavior&#10;..."></textarea></label>`}
       </div>
-      <div id="subjClasses" class="subj-classes">${classes.length ? classes.map(c => subjectClassRowHTML(c)).join('') : subjectClassRowHTML({}, true)}</div>
-    </div>
-    <div class="field">
-      <div class="row" style="margin:0 0 6px;justify-content:space-between">
-        <span>วันสอบ (ไม่บังคับ)</span>
-        <button type="button" class="btn small ghost" data-act="subj-exam-toggle" id="subjExamToggle">${hasExam ? 'ซ่อนวันสอบ' : `${ico('plus', 13)} เพิ่มวันสอบ`}</button>
-      </div>
-      <div id="subjExamFields" class="exam-fields-grid" ${hasExam ? '' : 'hidden'}>
-        ${dateField('วันสอบ', 'examDate', s.examDate || '')}
-        <label class="field">เวลาสอบ${time24HTML('examTime', s.examTime || '', { aria: 'เวลาสอบ' })}</label>
-        <label class="field">ห้องสอบ / หมายเหตุ<input name="room" value="${esc(s.room || '')}" placeholder="เช่น ห้อง 301"></label>
-      </div>
-    </div>
-    <div class="field">สี<div class="colors">${SUBJECT_COLORS.map((c, i) => `<label class="color-dot" style="--c:${c}" aria-label="เลือกสีที่ ${i + 1}"><input type="radio" name="color" value="${c}" ${c === color ? 'checked' : ''} aria-label="เลือกสีที่ ${i + 1}"><span></span></label>`).join('')}
-      <label class="color-dot color-rgb ${!SUBJECT_COLORS.includes(color) ? 'is-custom' : ''}" style="--c:${color}" title="เลือกสี RGB เอง" aria-label="เลือกสี RGB เอง"><input type="color" name="customColor" value="${color}" data-chg="custom-color"><span></span></label></div></div>
-    ${s.id ? '' : `<label class="field">บท/หัวข้อ (บรรทัดละ 1 บท, ใส่ทีหลังก็ได้)<textarea name="chapters" rows="4" placeholder="Ch1 Introduction&#10;Ch2 Cost behavior&#10;..."></textarea></label>`}
+    </details>
     <div class="row end"><button type="button" class="btn ghost" data-act="close-modal">ยกเลิก</button><button class="btn">บันทึก</button></div>
   </form>`;
 }
@@ -1835,11 +1920,13 @@ function sessionForm(x = {}) {
 }
 function todoForm(opts = {}) {
   const kind = opts.kind || 'homework';
-  const sid = opts.subjectId || DB.subjects[0]?.id || '';
+  const sid = opts.subjectId || '';
+  const cid = opts.chapterId || '';
   const isPlan = kind === 'plan';
   const isHw = kind === 'homework';
   const timeLbl = isHw ? 'เดดไลน์' : isPlan ? 'เวลาเริ่ม' : 'เวลา';
   const remindLbl = isHw ? 'แจ้งเตือนเดดไลน์' : isPlan ? 'แจ้งเตือนอ่านหนังสือ' : 'แจ้งเตือนเมื่อถึงเวลา';
+  const defDur = Number(opts.duration || DB.prefs?.pomo?.work || 25);
   return `<form data-form="todo">
     <input type="hidden" name="todoKind" id="todoKindInput" value="${kind}">
     <div class="pills" style="margin-bottom:12px">
@@ -1847,27 +1934,33 @@ function todoForm(opts = {}) {
       <button type="button" class="pill ${kind === 'event' ? 'active' : ''}" data-act="todo-kind" data-k="event">📌 กิจกรรม</button>
       <button type="button" class="pill ${isPlan ? 'active' : ''}" data-act="todo-kind" data-k="plan">📖 อ่านหนังสือ</button>
     </div>
-    <label class="field">วิชา<select name="subjectId" data-chg="plan-sub">${subjectOptions(sid)}</select></label>
+    <label class="field">วิชา<select name="subjectId" id="todoSubSel" data-chg="plan-sub">${subjectOptions(sid)}</select></label>
     <div id="todoTaskFields" ${isPlan ? 'hidden' : ''}>
       <label class="field"><span id="todoTitleLbl">${isHw ? 'ชื่องาน' : 'ชื่อกิจกรรม'}</span><input name="taskTitle" maxlength="200" placeholder="เช่น ส่งรายงานกลุ่ม หรือ ประชุมโปรเจกต์"></label>
       <label class="field">ทำซ้ำ (Recurring)<select name="repeat"><option value="">ไม่ซ้ำ</option><option value="daily">ทุกวัน</option><option value="weekly">ทุกสัปดาห์</option></select></label>
     </div>
     <div id="todoPlanFields" ${isPlan ? '' : 'hidden'}>
-      <label class="field">บท (เลือก หรือพิมพ์เองด้านล่าง)<select name="chapterId" id="planCh">${planChapterOptions(sid, '')}</select></label>
+      <label class="field">บท (เลือก หรือพิมพ์เองด้านล่าง)<select name="chapterId" id="planCh">${planChapterOptions(sid, cid)}</select></label>
       <label class="field">รายละเอียด<input name="planTitle" placeholder="เช่น ทำแบบฝึกหัดบท 3"></label>
     </div>
     <div class="row wrap">
       ${dateField('วันที่', 'date', opts.date || todayStr(), true)}
-      <label class="field"><span id="todoTimeLbl">${timeLbl} <small class="muted">(ไม่บังคับ)</small></span>${time24HTML('time', opts.time || '', { aria: timeLbl })}</label>
-      <label class="field" id="todoEndWrap" ${isPlan ? '' : 'hidden'}>เวลาสิ้นสุด <small class="muted">(ไม่บังคับ)</small>${time24HTML('endTime', opts.endTime || '', { aria: 'เวลาสิ้นสุด' })}</label>
+      <label class="field" id="todoDurWrap" ${isPlan ? '' : 'hidden'}>ระยะเวลา (นาที)<input name="duration" type="number" min="5" max="480" step="5" value="${defDur}" aria-label="ระยะเวลาอ่านเป็นนาที"></label>
     </div>
-    <div class="remind-box">
-      <label class="inline" style="margin:0"><input type="checkbox" name="remind" checked data-chg="toggle-remind-days"> 🔔 <span id="todoRemindLbl">${remindLbl}</span></label>
-      <label class="remind-days-row" id="todoRemindDaysWrap">
-        <span>เตือนล่วงหน้า</span>
-        ${remindDaysSelectHTML(opts.remindDays ?? 1, kind)}
-      </label>
-    </div>
+    <details class="form-more" id="todoMoreDetails" ${(!isPlan || opts.time || opts.endTime) ? 'open' : ''}>
+      <summary>รายละเอียดเพิ่มเติม (เวลาเริ่ม-สิ้นสุด / การแจ้งเตือน)</summary>
+      <div class="row wrap" style="margin-top:8px">
+        <label class="field"><span id="todoTimeLbl">${timeLbl} <small class="muted">(ไม่บังคับ)</small></span>${time24HTML('time', opts.time || '', { aria: timeLbl })}</label>
+        <label class="field" id="todoEndWrap" ${isPlan ? '' : 'hidden'}>เวลาสิ้นสุด <small class="muted">(ไม่บังคับ)</small>${time24HTML('endTime', opts.endTime || '', { aria: 'เวลาสิ้นสุด' })}</label>
+      </div>
+      <div class="remind-box">
+        <label class="inline" style="margin:0"><input type="checkbox" name="remind" checked data-chg="toggle-remind-days"> 🔔 <span id="todoRemindLbl">${remindLbl}</span></label>
+        <label class="remind-days-row" id="todoRemindDaysWrap">
+          <span>เตือนล่วงหน้า</span>
+          ${remindDaysSelectHTML(opts.remindDays ?? 1, kind)}
+        </label>
+      </div>
+    </details>
     <div class="row end"><button type="button" class="btn ghost" data-act="close-modal">ยกเลิก</button><button class="btn">บันทึก</button></div>
   </form>`;
 }
@@ -1893,24 +1986,31 @@ function taskForm(x = {}) {
   </form>`;
 }
 function planForm(p = {}) {
-  const sid = p.subjectId || DB.subjects[0]?.id || '';
+  const sid = p.subjectId || '';
   const rOn = p.remind !== false;
+  const defDur = Number(p.duration || DB.prefs?.pomo?.work || 25);
   return `<form data-form="plan" data-id="${p.id || ''}">
     <label class="field">วิชา<select name="subjectId" data-chg="plan-sub">${subjectOptions(sid)}</select></label>
     <label class="field">บท (เลือก หรือพิมพ์เองด้านล่าง)<select name="chapterId" id="planCh">${planChapterOptions(sid, p.chapterId)}</select></label>
     <label class="field">รายละเอียด<input name="title" value="${esc(p.chapterId ? '' : (p.title || ''))}" placeholder="เช่น ทำแบบฝึกหัดบท 3"></label>
     <div class="row wrap">
       ${dateField('วันที่', 'date', p.date || todayStr(), true)}
-      <label class="field">เวลาเริ่ม <small class="muted">(ไม่บังคับ)</small>${time24HTML('time', p.time || '', { aria: 'เวลาเริ่ม' })}</label>
-      <label class="field">เวลาสิ้นสุด <small class="muted">(ไม่บังคับ)</small>${time24HTML('endTime', p.endTime || '', { aria: 'เวลาสิ้นสุด' })}</label>
+      <label class="field">ระยะเวลา (นาที)<input name="duration" type="number" min="5" max="480" step="5" value="${defDur}" aria-label="ระยะเวลาอ่านเป็นนาที"></label>
     </div>
-    <div class="remind-box">
-      <label class="inline" style="margin:0"><input type="checkbox" name="remind" ${rOn ? 'checked' : ''} data-chg="toggle-remind-days"> 🔔 แจ้งเตือนอ่านหนังสือ</label>
-      <label class="remind-days-row" id="planRemindDaysWrap" ${rOn ? '' : 'hidden'}>
-        <span>เตือนล่วงหน้า</span>
-        ${remindDaysSelectHTML(p.remindDays ?? 1, 'plan')}
-      </label>
-    </div>
+    <details class="form-more" ${(p.time || p.endTime) ? 'open' : ''}>
+      <summary>รายละเอียดเพิ่มเติม (เวลาเริ่ม-สิ้นสุด / การแจ้งเตือน)</summary>
+      <div class="row wrap" style="margin-top:8px">
+        <label class="field">เวลาเริ่ม <small class="muted">(ไม่บังคับ)</small>${time24HTML('time', p.time || '', { aria: 'เวลาเริ่ม' })}</label>
+        <label class="field">เวลาสิ้นสุด <small class="muted">(ไม่บังคับ)</small>${time24HTML('endTime', p.endTime || '', { aria: 'เวลาสิ้นสุด' })}</label>
+      </div>
+      <div class="remind-box">
+        <label class="inline" style="margin:0"><input type="checkbox" name="remind" ${rOn ? 'checked' : ''} data-chg="toggle-remind-days"> 🔔 แจ้งเตือนอ่านหนังสือ</label>
+        <label class="remind-days-row" id="planRemindDaysWrap" ${rOn ? '' : 'hidden'}>
+          <span>เตือนล่วงหน้า</span>
+          ${remindDaysSelectHTML(p.remindDays ?? 1, 'plan')}
+        </label>
+      </div>
+    </details>
     <div class="row end"><button type="button" class="btn ghost" data-act="close-modal">ยกเลิก</button><button class="btn">บันทึก</button></div>
   </form>`;
 }
@@ -1950,10 +2050,10 @@ function noteModal(s, c) {
     </form>`, true);
 }
 function dayModal(d, opts = {}) {
-  const exams = DB.subjects.filter(s => s.examDate === d), tasks = DB.tasks.filter(x => x.date === d), plan = planForDate(d);
+  const exams = examsOnDate(d), tasks = DB.tasks.filter(x => x.date === d), plan = planForDate(d);
   const cls = classesOnDate(d);
   openModal(`📅 ${fmtDateLong(d)}`, `
-    ${exams.map(s => `<div class="exam-badge big" style="--c:${safeColor(s.color)}">🎯 สอบ ${esc(s.name)} ${esc(s.examTime || '')} ${roomText(s.room) ? '· ห้อง ' + esc(roomText(s.room)) : ''}</div>`).join('')}
+    ${exams.map(s => `<div class="exam-badge big" style="--c:${safeColor(s.color)}">🎯 สอบ ${esc(s.name)}${s.examLabel ? ` (${esc(s.examLabel)})` : ''} · ${s.examTime ? esc(s.examTime) + (s.examEndTime ? '–' + esc(s.examEndTime) : '') : 'ยังไม่ระบุเวลา'}${roomText(s.room) ? ' · ห้อง ' + esc(roomText(s.room)) : ''}${!s.examStatus.isUpcoming ? ` · <b>${esc(s.examStatus.shortLabel)}</b>` : ''}</div>`).join('')}
     ${cls.length ? `<h3>🗓️ ตารางเรียน</h3>${cls.map(c => `<div class="item"><span class="tag" style="--c:${classColor(c)}">${esc(c.start)}${c.end ? '–' + esc(c.end) : ''}</span><span class="grow">${esc(className(c))}${c.room ? ` <small class="muted">· ${esc(c.room)}</small>` : ''}</span></div>`).join('')}` : ''}
     <h3>📖 แผนอ่าน</h3>${plan.length ? plan.map(p => planItemHTML(p)).join('') : '<p class="muted small">ไม่มี</p>'}
     <h3>📝 งาน / กิจกรรม</h3>${tasks.length ? tasks.map(taskItemHTML).join('') : '<p class="muted small">ไม่มี</p>'}
@@ -2168,16 +2268,20 @@ async function filesRender() {
   const s = subjectById(sid); if (!s) return;
   const all = await FileStore.list(sid).catch(() => []);
   if (gen !== _filesGen || App.filesSid !== sid) return;
-  const folders = s.folders || [];
-  const curFolder = App.fileFolder || '';
-  const matchF = f => !curFolder ? true : curFolder === '__none__' ? !f.folder : f.folder === curFolder;
   const allLocal = (all || []).filter(f => f && !f.driveId);
   const allDrive = (s.driveFiles || []).filter(f => f && safeDriveId(f.id))
     .slice().sort((a, b) => String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || '')));
   const allLinks = s.links || [];
-  const local = allLocal.filter(matchF);
-  const driveFiles = allDrive.filter(matchF);
-  const links = allLinks.filter(matchF);
+  const folders = [...new Set([...(s.folders || []), ...allDrive.map(f => f.folder), ...allLocal.map(f => f.folder), ...allLinks.map(l => l.folder)].filter(Boolean))];
+  const curFolder = App.fileFolder || '';
+  const curQ = (App.fileQuery || '').trim();
+  const matchF = f => !curFolder ? true : curFolder === '__none__' ? !f.folder : f.folder === curFolder;
+  const matchQ = f => !curQ || matchFileQuery(f.name || f.title || f.url || '', curQ);
+  const local = allLocal.filter(f => matchF(f) && matchQ(f));
+  const driveFiles = allDrive.filter(f => matchF(f) && matchQ(f));
+  const links = allLinks.filter(f => matchF(f) && matchQ(f));
+  const matchedN = driveFiles.length + local.length + links.length;
+  const hlId = App.fileHighlightId || '';
   const countIn = fn => allDrive.filter(fn).length + allLocal.filter(fn).length + allLinks.filter(fn).length;
   const folderSelect = (kind, id, cur) => `<select class="folder-sel" data-chg="move-file-folder" data-kind="${kind}" data-id="${esc(id)}" aria-label="เลือกโฟลเดอร์">
     <option value="" ${!cur ? 'selected' : ''}>ไม่มีโฟลเดอร์</option>
@@ -2185,30 +2289,33 @@ async function filesRender() {
   </select>`;
   const fileMenuBtn = (kind, id, cur) => `<button type="button" class="mini-btn file-menu-btn" data-act="file-menu" data-kind="${kind}" data-id="${esc(id)}" data-folder="${esc(cur || '')}" aria-label="จัดการไฟล์">⋮</button>`;
   const signed = !!Sync.user;
-  const driveRow = f => `<div class="item file-item">
+  const driveRow = f => `<div class="item file-item ${hlId === f.id ? 'ch-highlight' : ''}">
       <span class="file-ic">${fileIcon(f.mimeType, f.name)}</span>
       <span class="grow">
         <button type="button" class="file-name-btn" data-act="file-drive-open" data-id="${esc(f.id)}"><b>${esc(f.name)}</b></button>
         <small class="muted file-meta"><span class="file-loc">☁️ Drive</span>${!curFolder && f.folder ? ` · 📁 ${esc(f.folder)}` : ''} · ${fmtSize(Number(f.size) || 0)} · ${esc(fmtStamp(f.modifiedTime))}</small>
       </span>
+      ${hlId === f.id ? `<button type="button" class="btn small" data-act="file-drive-open" data-id="${esc(f.id)}">เปิดไฟล์</button>` : ''}
       ${fileMenuBtn('drive', f.id, f.folder)}
     </div>`;
-  const localRow = f => `<div class="item file-item">
+  const localRow = f => `<div class="item file-item ${hlId === f.id ? 'ch-highlight' : ''}">
       <span class="file-ic">${fileIcon(f.type, f.name)}</span>
       <span class="grow">
         <button type="button" class="file-name-btn" data-act="preview-file" data-kind="local" data-id="${esc(f.id)}" data-name="${esc(f.name)}"><b>${esc(f.name)}</b></button>
         <small class="muted file-meta"><span class="file-loc">💻 ในเครื่อง</span>${!curFolder && f.folder ? ` · 📁 ${esc(f.folder)}` : ''} · ${fmtSize(Number(f.size) || 0)} · ${esc(fmtStamp(f.addedAt))}</small>
       </span>
+      ${hlId === f.id ? `<button type="button" class="btn small" data-act="preview-file" data-kind="local" data-id="${esc(f.id)}" data-name="${esc(f.name)}">เปิดไฟล์</button>` : ''}
       ${fileMenuBtn('local', f.id, f.folder)}
     </div>`;
   const linkRow = l => {
     let host = ''; try { host = new URL(l.url).hostname.replace(/^www\./, ''); } catch { }
-    return `<div class="item file-item">
+    return `<div class="item file-item ${hlId === l.id ? 'ch-highlight' : ''}">
       <span class="file-ic">${ico('link', 17)}</span>
       <span class="grow">
         <a href="${esc(l.url)}" target="_blank" rel="noopener" class="file-name-link"><b>${esc(l.title)}</b></a>
         <small class="muted file-meta"><span class="file-loc">🔗 ลิงก์</span>${!curFolder && l.folder ? ` · 📁 ${esc(l.folder)}` : ''}${host ? ` · ${esc(host)}` : ''}</small>
       </span>
+      ${hlId === l.id ? `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="btn small">เปิดไฟล์</a>` : ''}
       <button type="button" class="mini-btn ${l.pinned ? 'has' : ''}" data-act="toggle-pin-link" data-id="${esc(l.id)}" title="${l.pinned ? 'เลิกปักหมุดหน้าการ์ดวิชา' : 'ปักหมุดเป็นทางลัดบนการ์ดวิชา'}" aria-label="ปักหมุดลิงก์">📌</button>
       ${fileMenuBtn('link', l.id, l.folder)}
     </div>`;
@@ -2251,7 +2358,12 @@ async function filesRender() {
     return;
   }
 
-  const folderBarHTML = `<div class="folder-bar">
+  const fileSearchHTML = `<div class="file-search-row">
+    <input id="fileSearchInput" type="search" value="${esc(App.fileQuery || '')}" placeholder="🔍 ค้นชื่อไฟล์ในวิชานี้ (ไม่ต้องพิมพ์ .pdf)..." aria-label="ค้นชื่อไฟล์">
+    <span class="chip" id="fileSearchCount">${matchedN} ไฟล์</span>
+    ${curQ ? `<button type="button" class="mini-btn" data-act="file-search-clear" title="ล้างคำค้น">✕ ล้าง</button>` : ''}
+  </div>`;
+  const folderBarHTML = `${fileSearchHTML}<div class="folder-bar">
     <button type="button" class="chip ${!curFolder ? 'accent' : ''}" data-act="file-folder" data-f="">📂 ทั้งหมด (${totalN})</button>
     ${folders.map(fn => `<span class="folder-chip ${curFolder === fn ? 'active' : ''}"><button type="button" class="folder-chip-btn" data-act="file-folder" data-f="${esc(fn)}">📁 ${esc(fn)} (${countIn(x => x.folder === fn)})</button><button type="button" class="folder-chip-del" data-act="file-folder-del" data-f="${esc(fn)}" aria-label="ลบโฟลเดอร์ ${esc(fn)}">✕</button></span>`).join('')}
     ${folders.length && countIn(x => !x.folder) ? `<button type="button" class="chip ${curFolder === '__none__' ? 'accent' : ''}" data-act="file-folder" data-f="__none__">📄 ยังไม่จัดหมวด (${countIn(x => !x.folder)})</button>` : ''}
@@ -2309,11 +2421,12 @@ async function filesRender() {
     ${!unifiedRows.length ? empty('📁', 'ยังไม่มีไฟล์หรือลิงก์ในหมวดนี้', `<button class="btn small" data-act="file-tab" data-t="upload">+ เพิ่มไฟล์ / ลิงก์</button>`) : unifiedRows.join('')}`);
 }
 function openAllExamsModal() {
-  const exams = upcomingExams();
-  const past = DB.subjects.filter(s => s.examDate && daysBetween(todayStr(), s.examDate) < 0);
+  const all = allExamRounds();
+  const exams = all.filter(r => r.examStatus.isUpcoming);
+  const past = all.filter(r => !r.examStatus.isUpcoming);
   openModal(`${ico('target', 17)} นับถอยหลังวันสอบทั้งหมด`, `
-    ${exams.length ? `<div class="cd-grid">${exams.map(countdownCard).join('')}</div>` : empty(ico('calendar', 30), 'ยังไม่มีวันสอบที่กำลังจะมาถึง', `<button class="btn small" data-act="go" data-tab="subjects">ไปตั้งวันสอบ</button>`)}
-    ${past.length ? `<div style="margin-top:16px"><h3>สอบผ่านไปแล้ว (${past.length})</h3><div class="cd-grid" style="opacity:.65">${past.map(countdownCard).join('')}</div></div>` : ''}
+    ${exams.length ? `<div class="cd-grid">${exams.map(countdownCard).join('')}</div>` : empty(ico('calendar', 30), 'ไม่มีสอบถัดไปที่กำลังจะมาถึง', `<button class="btn small" data-act="go-timetable">ไปตารางสอบ</button>`)}
+    ${past.length ? `<div style="margin-top:16px"><h3>ผ่านเวลาเริ่มสอบ / สอบแล้ว (${past.length})</h3><div class="cd-grid" style="opacity:.65">${past.map(countdownCard).join('')}</div></div>` : ''}
   `, true);
 }
 async function collectSubjectRows(sid) {
@@ -2418,8 +2531,9 @@ function renderChapterFilesModal() {
   `);
 }
 
-function openFilesModal(sid) {
-  App.filesSid = sid; App.fileFolder = ''; App.fileTab = 'list';
+function openFilesModal(sid, opts = {}) {
+  App.filesSid = sid; App.fileFolder = opts.folder || ''; App.fileTab = 'list';
+  App.fileQuery = opts.query || ''; App.fileHighlightId = opts.highlightId || '';
   openModal(`📎 ไฟล์และเอกสาร — ${esc(subjectName(sid))}`, '<p class="muted">กำลังโหลด…</p>', true);
   if (typeof Drive !== 'undefined') Drive.preload();
   filesRender();
@@ -2865,7 +2979,22 @@ const Actions = {
 
   // timetable
   'go-timetable': () => { App.tab = 'calendar'; App.calView = 'timetable'; location.hash = 'calendar'; App.render(); window.scrollTo({ top: 0 }); },
-  'cal-view': el => { App.calView = el.dataset.v; App.render(); },
+  'cal-view': el => {
+    App.calView = el.dataset.v;
+    App.calViewPicked = true;
+    LOCAL.calView = el.dataset.v;
+    saveLocal();
+    App.render();
+  },
+  'toggle-view-classes': () => { App.calShowClasses = !App.calShowClasses; App.render(); },
+  'toggle-subj-ch': el => {
+    const sid = el.dataset.sid;
+    if (!sid) return;
+    if (App.expandedSubjs.has(sid)) App.expandedSubjs.delete(sid);
+    else App.expandedSubjs.add(sid);
+    App.render();
+  },
+  'timer-clear-ch': () => { Timer.chapterId = ''; App.render(); },
   'add-class': el => openModal('+ เพิ่มคาบเรียน', classForm({ day: el.dataset.day != null ? Number(el.dataset.day) : 1, start: el.dataset.start || '08:30' })),
   'toggle-exam-classes': () => { DB.prefs.hideClassesInExam = DB.prefs.hideClassesInExam === false; save(); },
   'edit-class': el => { const c = (DB.classes || []).find(x => x.id === el.dataset.id); if (c) openModal('✎ แก้ไขคาบเรียน', classForm(c)); },
@@ -2939,7 +3068,68 @@ const Actions = {
     FileStore.delSubject(s.id).catch(() => { });
     save();
   },
-  'open-subject': el => { closeModal(); App.go('subjects'); setTimeout(() => document.getElementById('subj-' + el.dataset.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); },
+  'open-subject': el => {
+    const sid = el.dataset.id;
+    const s = subjectById(sid);
+    closeModal();
+    if (!s) { App.toast('ไม่พบวิชานี้ (อาจถูกย้ายหรือลบแล้ว)', 4000); App.go('subjects'); return; }
+    App.ctxSubjectId = s.id;
+    App.go('subjects');
+    setTimeout(() => document.getElementById('subj-' + s.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  },
+  'open-chapter': el => {
+    const sid = el.dataset.sid, cid = el.dataset.cid;
+    const s = subjectById(sid);
+    const c = s?.chapters?.find(x => x.id === cid);
+    closeModal();
+    if (!s || !c) {
+      App.toast('ไม่พบบทเรียนที่เลือก (อาจถูกย้ายหรือลบแล้ว)', 4500);
+      App.go('subjects');
+      return;
+    }
+    App.ctxSubjectId = s.id;
+    App.expandedSubjs.add(s.id);
+    App.go('subjects');
+    setTimeout(() => {
+      const row = document.getElementById(`ch-${s.id}-${c.id}`);
+      if (!row) { App.toast('ไม่พบแถวบทเรียนนี้ในหน้าวิชา', 3500); return; }
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row.classList.remove('ch-highlight');
+      void row.offsetWidth;
+      row.classList.add('ch-highlight');
+      row.focus({ preventScroll: true });
+      setTimeout(() => row.classList.remove('ch-highlight'), 2600);
+    }, 80);
+  },
+  'open-search-file': async el => {
+    const sid = el.dataset.sid, kind = el.dataset.kind, id = el.dataset.id, name = el.dataset.name || '', url = el.dataset.url || '';
+    const s = subjectById(sid);
+    if (!s) { closeModal(); App.toast('ไม่พบวิชาของไฟล์นี้ (อาจถูกย้ายหรือลบแล้ว)', 4000); App.go('subjects'); return; }
+    App.ctxSubjectId = s.id;
+    if (kind === 'local') {
+      const rec = await FileStore.get(id).catch(() => null);
+      if (!rec) { openFilesModal(sid, { query: name }); return App.toast('ไม่พบไฟล์นี้ในเครื่อง (อาจถูกลบหรือยังไม่ได้ซิงก์)', 4500); }
+      return previewFileModal('local', id, name || rec.name);
+    }
+    if (kind === 'drive') {
+      const did = safeDriveId(id);
+      if (!did) { return App.toast('รหัสไฟล์ Google Drive ไม่ถูกต้องหรือเข้าถึงไม่ได้', 4500); }
+      openFilesModal(sid, { query: name.replace(/\.pdf$/i, ''), highlightId: did });
+      return;
+    }
+    if (kind === 'link') {
+      const norm = normalizeLink(url);
+      if (norm.error) { return App.toast(`เปิดลิงก์ไม่สำเร็จ: ${norm.error}`, 4500); }
+      openFilesModal(sid, { query: name, highlightId: id });
+      return;
+    }
+    openFilesModal(sid, { query: name });
+  },
+  'file-search-clear': () => {
+    App.fileQuery = ''; App.fileHighlightId = '';
+    filesRender();
+    setTimeout(() => document.getElementById('fileSearchInput')?.focus(), 20);
+  },
   'all-exams': () => openAllExamsModal(),
   'chapter-round': el => {
     const { c } = getSC(el); if (!c) return;
@@ -3134,10 +3324,18 @@ const Actions = {
     const isHw = k === 'homework';
     const tf = document.getElementById('todoTaskFields'); if (tf) tf.hidden = isPlan;
     const pf = document.getElementById('todoPlanFields'); if (pf) pf.hidden = !isPlan;
+    const dw = document.getElementById('todoDurWrap'); if (dw) dw.hidden = !isPlan;
     const ew = document.getElementById('todoEndWrap'); if (ew) ew.hidden = !isPlan;
+    const det = document.getElementById('todoMoreDetails');
+    if (det) det.open = !isPlan;
     const ttl = document.getElementById('todoTitleLbl'); if (ttl) ttl.textContent = isHw ? 'ชื่องาน' : 'ชื่อกิจกรรม';
     const timeWord = isHw ? 'เดดไลน์' : isPlan ? 'เวลาเริ่ม' : 'เวลา';
     const tml = document.getElementById('todoTimeLbl'); if (tml) tml.innerHTML = `${timeWord} <small class="muted">(ไม่บังคับ)</small>`;
+    const t24 = el.closest('form')?.querySelector('.time24[data-t24-name="time"]');
+    if (t24) {
+      t24.querySelector('.t24-h')?.setAttribute('aria-label', `${timeWord} ชั่วโมง`);
+      t24.querySelector('.t24-m')?.setAttribute('aria-label', `${timeWord} นาที`);
+    }
     const rml = document.getElementById('todoRemindLbl'); if (rml) rml.textContent = isHw ? 'แจ้งเตือนเดดไลน์' : isPlan ? 'แจ้งเตือนอ่านหนังสือ' : 'แจ้งเตือนเมื่อถึงเวลา';
     const rdw = document.getElementById('todoRemindDaysWrap');
     const rSel = rdw?.querySelector('select[name="remindDays"]');
@@ -3184,13 +3382,56 @@ const Actions = {
   'timer-pause': () => { Timer.pause(); if (App.tab === 'home') document.getElementById('header').innerHTML = App.headerHTML(); },
   'timer-reset': () => { Timer.reset(); if (App.tab === 'home') document.getElementById('header').innerHTML = App.headerHTML(); },
   'smart-focus': el => {
+    if (Timer.running) {
+      const sub = Timer.subjectId ? subjectName(Timer.subjectId) : 'โฟกัสอิสระ';
+      App.toast(`ตัวจับเวลากำลังทำงานอยู่ (${sub}) — พากลับไปที่ตัวจับเวลา`, 3500);
+      App.go('timer');
+      return;
+    }
     const sid = el.dataset.sid || '';
-    if (sid) Timer.subjectId = sid;
+    const cid = el.dataset.cid || '';
+    if (sid) { Timer.subjectId = sid; App.ctxSubjectId = sid; }
+    Timer.chapterId = cid;
     Timer.mode = 'work';
     Timer.remaining = null;
     Timer.start();
     App.render();
-    App.toast(`เริ่มโฟกัส${sid ? ' ' + subjectName(sid) : ''} แล้ว 🔥`);
+    const chTitle = sid && cid ? ((subjectById(sid)?.chapters || []).find(c => c.id === cid)?.title || '') : '';
+    const workMin = Math.max(1, Number(DB.prefs?.pomo?.work) || 25);
+    App.toast(`เริ่มจับเวลา ${workMin} นาที${sid ? ' · ' + subjectName(sid) : ''}${chTitle ? ' (' + chTitle + ')' : ''} 🔥`);
+  },
+  'chapter-open-doc': async el => {
+    const sid = el.dataset.sid, cid = el.dataset.id || el.dataset.cid;
+    const s = subjectById(sid);
+    const c = s?.chapters?.find(x => x.id === cid);
+    if (!s || !c) return App.toast('ไม่พบบทเรียนนี้');
+    App.ctxSubjectId = s.id;
+    const linked = Array.isArray(c.files) ? c.files : [];
+    if (linked.length === 1) {
+      const k = String(linked[0] || '');
+      const [kind, ...rest] = k.split(':');
+      const id = rest.join(':');
+      if (kind === 'local') {
+        const rec = await FileStore.get(id).catch(() => null);
+        if (rec) return previewFileModal('local', id, rec.name);
+      } else if (kind === 'drive') {
+        const df = (s.driveFiles || []).find(f => f && f.id === id);
+        if (df) return openFilesModal(sid, { query: df.name.replace(/\.pdf$/i, ''), highlightId: df.id });
+      } else if (kind === 'link') {
+        const lnk = (s.links || []).find(l => l && l.id === id);
+        if (lnk) return openFilesModal(sid, { query: lnk.title || '', highlightId: lnk.id });
+      }
+      return openChapterFilesModal(sid, cid);
+    }
+    if (linked.length > 1) return openChapterFilesModal(sid, cid);
+    const totalFiles = FileStore.count(sid);
+    openFilesModal(sid);
+    if (totalFiles === 0) App.toast('วิชานี้ยังไม่มีไฟล์ สามารถอัปโหลดหรือวางลิงก์ได้เลย', 4000);
+  },
+  'plan-chapter': el => {
+    const sid = el.dataset.sid, cid = el.dataset.id || el.dataset.cid;
+    if (sid) App.ctxSubjectId = sid;
+    openModal('+ วางแผนอ่านบทนี้', todoForm({ date: todayStr(), kind: 'plan', subjectId: sid, chapterId: cid }));
   },
   'focus-open': () => {
     const ov = document.getElementById('focusOverlay');
@@ -3433,9 +3674,14 @@ const Actions = {
     const sid = el.dataset.sid, cid = el.dataset.id;
     const key = `ch:${sid}:${cid}`;
     if (!pop.hidden && pop.dataset.for === key) { pop.hidden = true; return; }
+    const workMin = Math.max(1, Number(DB.prefs?.pomo?.work) || 25);
+    const timerBtnLbl = Timer.running ? '⏱️ ไปตัวจับเวลาที่ทำงานอยู่' : `⏱️ เริ่มจับเวลา ${workMin} นาที`;
     pop.classList.add('ch-pop');
     pop.dataset.for = key;
-    pop.innerHTML = `<button type="button" class="file-menu-item" data-act="edit-chapter" data-sid="${esc(sid)}" data-id="${esc(cid)}">${ico('edit', 14)} แก้ไขบท</button>
+    pop.innerHTML = `<button type="button" class="file-menu-item" data-act="chapter-open-doc" data-sid="${esc(sid)}" data-id="${esc(cid)}">📄 เปิดเอกสาร</button>
+      <button type="button" class="file-menu-item" data-act="plan-chapter" data-sid="${esc(sid)}" data-id="${esc(cid)}">📅 วางแผนอ่านบทนี้</button>
+      <button type="button" class="file-menu-item" data-act="smart-focus" data-sid="${esc(sid)}" data-cid="${esc(cid)}">${timerBtnLbl}</button>
+      <button type="button" class="file-menu-item" data-act="edit-chapter" data-sid="${esc(sid)}" data-id="${esc(cid)}">${ico('edit', 14)} แก้ไขบท</button>
       <button type="button" class="file-menu-item danger" data-act="del-chapter" data-sid="${esc(sid)}" data-id="${esc(cid)}">${ico('trash', 14)} ลบบท</button>`;
     pop.hidden = false;
     const r = el.getBoundingClientRect();
@@ -3874,7 +4120,8 @@ const Forms = {
       s = { id: uid(), chapters: [] }; DB.subjects.push(s);
       (d.chapters || '').split('\n').map(x => x.trim()).filter(Boolean).forEach(title => s.chapters.push({ id: uid(), title: title.slice(0, 200), done: false, note: '' }));
     }
-    Object.assign(s, { name: name.slice(0, 120), examDate: d.examDate || '', examTime: d.examTime || '', room: (d.room || '').trim().slice(0, 80), color });
+    if (d.examTime && d.examEndTime && d.examEndTime <= d.examTime) return App.toast('เวลาเลิกสอบต้องหลังเวลาเริ่มสอบนะ');
+    Object.assign(s, { name: name.slice(0, 120), examDate: d.examDate || '', examTime: d.examTime || '', examEndTime: d.examEndTime || '', room: (d.room || '').trim().slice(0, 80), color });
     const newSlots = parsedSlots.map(sl => ({ id: sl.cid, subjectId: s.id, title: s.name, day: sl.day, start: sl.start, end: sl.end, room: sl.room, color }));
     const existingMatched = (DB.classes || []).filter(c => !c.subjectId && subjectMatchesName(s, c.title)).map(c => ({ ...c, subjectId: s.id, title: s.name, color }));
     DB.classes = (DB.classes || []).filter(c => c.subjectId !== s.id && !(!c.subjectId && subjectMatchesName(s, c.title))).concat(newSlots, existingMatched);
@@ -3901,7 +4148,7 @@ const Forms = {
   todo(d, f) {
     const kind = d.todoKind || 'homework';
     if (kind === 'plan') {
-      return Forms.plan({ subjectId: d.subjectId, chapterId: d.chapterId, title: d.planTitle || '', date: d.date, time: d.time, endTime: d.endTime, remind: d.remind, remindDays: d.remindDays }, f);
+      return Forms.plan({ subjectId: d.subjectId, chapterId: d.chapterId, title: d.planTitle || '', date: d.date, duration: d.duration, time: d.time, endTime: d.endTime, remind: d.remind, remindDays: d.remindDays }, f);
     }
     return Forms.task({ title: d.taskTitle || '', type: kind === 'event' ? 'event' : 'homework', date: d.date, time: d.time, subjectId: d.subjectId, remind: d.remind, remindDays: d.remindDays, repeat: d.repeat || '' }, f);
   },
@@ -3946,6 +4193,7 @@ const Forms = {
     closeModal(); save();
   },
   plan(d, f) {
+    if (!d.subjectId && DB.subjects.length) return App.toast('กรุณาเลือกวิชาก่อนบันทึกแผนอ่าน');
     const s = subjectById(d.subjectId), c = s?.chapters.find(c => c.id === d.chapterId);
     const title = d.title.trim() || c?.title;
     if (!title) return App.toast('เลือกบทหรือพิมพ์รายละเอียดด้วยนะ');
@@ -3954,7 +4202,8 @@ const Forms = {
     let p = DB.plan.find(x => x.id === f.dataset.id);
     if (!p) { p = { id: uid(), done: false }; DB.plan.push(p); }
     const rDays = Math.max(0, Number(d.remindDays ?? p.remindDays ?? 1));
-    Object.assign(p, { subjectId: d.subjectId, chapterId: c ? c.id : null, title, date: d.date, time: d.time || '', endTime: d.endTime || '', remind: !!d.remind, remindDays: rDays, kind: c ? 'read' : 'custom', auto: false });
+    const dur = Math.max(5, Math.min(480, Number(d.duration) || Number(DB.prefs?.pomo?.work) || 25));
+    Object.assign(p, { subjectId: d.subjectId, chapterId: c ? c.id : null, title, date: d.date, duration: dur, time: d.time || '', endTime: d.endTime || '', remind: !!d.remind, remindDays: rDays, kind: c ? 'read' : 'custom', auto: false });
     if (d.remind) Notifier.ask();
     closeModal(); save();
   },
@@ -4250,12 +4499,12 @@ async function uploadSubjectFiles(sid, files) {
 function setPath(obj, path, val) { const ks = path.split('.'); let o = obj; ks.slice(0, -1).forEach(k => o = o[k]); o[ks[ks.length - 1]] = val; }
 
 function calHoverHTML(iso) {
-  const exams = DB.subjects.filter(s => s.examDate === iso);
+  const exams = examsOnDate(iso);
   const tasks = DB.tasks.filter(x => x.date === iso);
   const plan = planForDate(iso);
   const cls = classesOnDate(iso);
   const rows = [];
-  exams.forEach(s => rows.push(`<div class="cht-row"><span class="cht-tag cht-exam">สอบ</span><span><b>${esc(s.name)}</b>${s.examTime ? ` · ${esc(s.examTime)}` : ''}</span></div>`));
+  exams.forEach(s => rows.push(`<div class="cht-row"><span class="cht-tag cht-exam">สอบ</span><span><b>${esc(s.name)}</b>${s.examTime ? ` · ${esc(s.examTime)}` : ' · ยังไม่ระบุเวลา'}${!s.examStatus.isUpcoming ? ` (${esc(s.examStatus.shortLabel)})` : ''}</span></div>`));
   cls.forEach(c => rows.push(`<div class="cht-row"><span class="cht-tag cht-cls" style="--c:${classColor(c)}">เรียน</span><span>${esc(c.start)} ${esc(className(c))}</span></div>`));
   plan.forEach(p => rows.push(`<div class="cht-row ${p.done ? 'done' : ''}"><span class="cht-tag cht-plan">อ่าน</span><span>${p.time ? `${esc(p.time)} ` : ''}${esc(p.title)}${p.subjectId ? ` <small class="muted">· ${esc(subjectName(p.subjectId))}</small>` : ''}</span></div>`));
   tasks.forEach(x => rows.push(`<div class="cht-row ${x.done ? 'done' : ''}"><span class="cht-tag ${x.type === 'event' ? 'cht-ev' : 'cht-hw'}">${x.type === 'event' ? 'กิจกรรม' : 'งาน'}</span><span>${x.time ? `${esc(x.time)} ` : ''}${esc(x.title)}</span></div>`));
@@ -4534,6 +4783,14 @@ function bindEvents() {
       renderChapterFilesModal();
       const inp = document.getElementById('chFileSearch');
       if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch { } }
+    } else if (e.target.id === 'fileSearchInput' && App.filesSid) {
+      const pos = e.target.selectionStart;
+      App.fileQuery = e.target.value;
+      App.fileHighlightId = '';
+      filesRender().then(() => {
+        const inp = document.getElementById('fileSearchInput');
+        if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch { } }
+      });
     }
   });
   modalBody.addEventListener('dragover', e => {

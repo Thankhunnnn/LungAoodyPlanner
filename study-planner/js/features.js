@@ -267,8 +267,7 @@ function applyCustomAccent() {
 function effectiveDailyGoalMin() {
   const base = Number(DB.prefs?.dailyGoalMin) || 180;
   if (!DB.prefs?.dynamicGoal) return { min: base, boosted: false };
-  const t = todayStr();
-  const near = (DB.subjects || []).some(s => s.examDate && daysBetween(t, s.examDate) >= 0 && daysBetween(t, s.examDate) <= 7);
+  const near = upcomingExams().some(r => r.examStatus.daysLeft >= 0 && r.examStatus.daysLeft <= 7);
   if (!near) return { min: base, boosted: false };
   const boosted = Number(DB.prefs?.examGoalMin) || Math.min(480, base + 90);
   return { min: Math.max(base, boosted), boosted: true };
@@ -329,11 +328,13 @@ function scheduleSpacedReview(subjectId, chapterId, refreshModal = false) {
   const intervals = [1, 3, 7];
   const addedDates = [];
   UndoStack.push(`นัดทวนบท ${c.title}`);
+  const nextEx = nextExamForSubject(s);
+  const capDate = nextEx?.examStatus?.isUpcoming ? nextEx.examDate : '';
   intervals.forEach((off, idx) => {
     let d = addDays(t, off);
     let guard = 0;
     while (isBlackoutDate(d) && guard++ < 7) d = addDays(d, 1);
-    if (s.examDate && d > s.examDate) return;
+    if (capDate && d > capDate) return;
     const dup = DB.plan.some(p => p.subjectId === s.id && p.chapterId === c.id && p.date === d && !p.done);
     if (!dup) {
       DB.plan.push({
@@ -348,8 +349,8 @@ function scheduleSpacedReview(subjectId, chapterId, refreshModal = false) {
     App.toast(`นัดทวน "${c.title}" เพิ่ม ${addedDates.length} รอบ (${addedDates.join(', ')}) 🔁`, 4200);
   } else if (existing.length) {
     App.toast(`บทนี้มีนัดทวนครบแล้ว: ${existing.map(p => fmtDate(p.date)).join(', ')}`, 4000);
-  } else if (s.examDate && s.examDate <= t) {
-    App.toast('เลยวันสอบของวิชานี้แล้ว จึงไม่ได้นัดทวนเพิ่ม');
+  } else if (nextEx && !nextEx.examStatus.isUpcoming) {
+    App.toast('ผ่านรอบสอบของวิชานี้แล้ว จึงไม่ได้นัดทวนเพิ่ม');
   } else {
     App.toast('ไม่สามารถเพิ่มรอบทวนได้ (วันสอบใกล้เกินไปหรือตรงวันพักทั้งหมด)');
   }
@@ -464,10 +465,18 @@ function timelineHTML(iso) {
   const cls = classesOnDate(iso);
   const plans = planForDate(iso);
   const tasks = DB.tasks.filter(x => x.date === iso);
-  const exams = DB.subjects.filter(s => s.examDate === iso);
+  const exams = examsOnDate(iso);
   const slots = computeFreeSlots(iso);
   const events = [];
-  exams.forEach(s => events.push({ time: s.examTime?.slice(0, 5) || '08:30', end: '', kind: 'exam', title: `🎯 สอบ ${s.name}`, sub: roomText(s.room) ? `ห้อง ${roomText(s.room)}` : '', col: safeColor(s.color), act: `data-act="open-subject" data-id="${s.id}"` }));
+  exams.forEach(s => {
+    const st = s.examStatus;
+    const subParts = [];
+    if (s.examLabel) subParts.push(s.examLabel);
+    if (roomText(s.room)) subParts.push(`ห้อง ${roomText(s.room)}`);
+    if (!st.isUpcoming) subParts.push(st.shortLabel);
+    else if (!s.examTime) subParts.push('ยังไม่ระบุเวลา');
+    events.push({ time: s.examTime?.slice(0, 5) || '', end: s.examEndTime?.slice(0, 5) || '', kind: 'exam', title: `🎯 สอบ ${s.name}`, sub: subParts.join(' · '), col: safeColor(s.color), done: !st.isUpcoming, act: `data-act="open-subject" data-id="${s.subjectId}"` });
+  });
   cls.forEach(c => events.push({ time: c.start || '08:00', end: c.end || '', kind: 'class', title: `🏫 ${className(c)}`, sub: c.room || '', col: classColor(c), act: `data-act="edit-class" data-id="${c.id}"` }));
   plans.forEach(p => events.push({ time: p.time || '', end: p.endTime || '', kind: 'plan', title: `📖 ${p.title}`, sub: subjectName(p.subjectId), col: subjectColor(p.subjectId), done: p.done, act: `data-act="edit-plan" data-id="${p.id}"` }));
   tasks.forEach(x => events.push({ time: x.time || '', end: '', kind: 'task', title: `${x.type === 'event' ? '📌' : '📝'} ${x.title}`, sub: x.subjectId ? subjectName(x.subjectId) : '', col: x.subjectId ? subjectColor(x.subjectId) : '#6366f1', done: x.done, act: `data-act="edit-task" data-id="${x.id}"` }));
@@ -509,44 +518,93 @@ function timelineHTML(iso) {
     </div>`;
 }
 
-/* 13. Command Palette (Ctrl+K unified search) */
-function openCmdPalette() {
+/* 13. Command Palette (Ctrl+K unified search: subjects, chapters, files/PDFs, tasks, plans) */
+function matchFileQuery(name, kw) {
+  const q = String(kw || '').trim().toLowerCase();
+  if (!q) return true;
+  const raw = String(name || '').toLowerCase();
+  const qNoExt = q.replace(/\.pdf$/i, '');
+  const rawNoExt = raw.replace(/\.pdf$/i, '');
+  return raw.includes(q) || (qNoExt && rawNoExt.includes(qNoExt));
+}
+async function openCmdPalette() {
   openModal('🔎 ค้นหาด่วน (Command Palette)', `
-    <input id="cmdSearchInput" type="search" placeholder="พิมพ์ชื่อวิชา, บทเรียน, งาน, โน้ต, หรือไฟล์..." autocomplete="off">
-    <div id="cmdResults" class="cmd-results"></div>
+    <input id="cmdSearchInput" type="search" placeholder="พิมพ์รหัสวิชา, ชื่อวิชา, บทเรียน, ชื่อไฟล์ PDF, งาน..." autocomplete="off" aria-label="ค้นหาด่วน">
+    <div id="cmdResults" class="cmd-results" role="listbox"></div>
   `);
+  const localBySub = new Map();
+  let activeIdx = 0;
   const renderRes = q => {
     const box = document.getElementById('cmdResults');
     if (!box) return;
     const kw = (q || '').trim().toLowerCase();
     const hits = [];
-    DB.subjects.forEach(s => {
-      if (!kw || s.name.toLowerCase().includes(kw)) {
-        hits.push({ ic: '📚', title: s.name, sub: s.examDate ? `สอบ ${fmtDateBE(s.examDate)}` : 'วิชา', act: `data-act="open-subject" data-id="${s.id}"` });
+    (DB.subjects || []).forEach(s => {
+      const subMatch = !kw || (s.name || '').toLowerCase().includes(kw);
+      if (subMatch) {
+        const nx = nextExamForSubject(s);
+        hits.push({
+          type: 'วิชา', ic: '📚', title: s.name,
+          sub: nx ? `สอบ ${fmtDateBE(nx.examDate)} · ${nx.examStatus.shortLabel}` : 'วิชา',
+          act: `data-act="open-subject" data-id="${esc(s.id)}"`
+        });
       }
       (s.chapters || []).forEach(c => {
-        if (!kw || c.title.toLowerCase().includes(kw) || (c.note || '').toLowerCase().includes(kw) || (c.pin || '').toLowerCase().includes(kw)) {
-          hits.push({ ic: c.done ? '✅' : '📖', title: c.title, sub: `${s.name}${c.pin ? ' · 📌 ' + c.pin : ''}`, act: `data-act="open-subject" data-id="${s.id}"` });
+        if (!kw || (c.title || '').toLowerCase().includes(kw) || (c.note || '').toLowerCase().includes(kw) || (c.pin || '').toLowerCase().includes(kw) || (kw && (s.name || '').toLowerCase().includes(kw))) {
+          hits.push({
+            type: 'บทเรียน', ic: c.done ? '✅' : '📖', title: c.title,
+            sub: `${s.name}${c.pin ? ' · 📌 ' + c.pin : ''}`,
+            act: `data-act="open-chapter" data-sid="${esc(s.id)}" data-cid="${esc(c.id)}"`
+          });
         }
       });
+      // Drive files
+      (s.driveFiles || []).filter(f => f && safeDriveId(f.id)).forEach(f => {
+        if (kw && (matchFileQuery(f.name, kw) || (f.folder || '').toLowerCase().includes(kw))) {
+          hits.push({
+            type: 'ไฟล์', ic: '📄', title: f.name,
+            sub: `${s.name} · ${f.folder ? f.folder : 'ยังไม่จัดหมวด'} (Drive)`,
+            act: `data-act="open-search-file" data-sid="${esc(s.id)}" data-kind="drive" data-id="${esc(f.id)}" data-name="${esc(f.name)}"`
+          });
+        }
+      });
+      // Local files
+      (localBySub.get(s.id) || []).filter(f => f && !f.driveId).forEach(f => {
+        if (kw && (matchFileQuery(f.name, kw) || (f.folder || '').toLowerCase().includes(kw))) {
+          hits.push({
+            type: 'ไฟล์', ic: '📄', title: f.name,
+            sub: `${s.name} · ${f.folder ? f.folder : 'ยังไม่จัดหมวด'} (ในเครื่อง)`,
+            act: `data-act="open-search-file" data-sid="${esc(s.id)}" data-kind="local" data-id="${esc(f.id)}" data-name="${esc(f.name)}"`
+          });
+        }
+      });
+      // Links
       (s.links || []).forEach(l => {
-        if (kw && ((l.name || '').toLowerCase().includes(kw) || (l.url || '').toLowerCase().includes(kw))) {
-          hits.push({ ic: '🔗', title: l.name || l.url, sub: `ลิงก์ใน ${s.name}`, act: `data-act="open-subject" data-id="${s.id}"` });
+        const nm = l.title || l.name || l.url || '';
+        if (kw && (matchFileQuery(nm, kw) || (l.url || '').toLowerCase().includes(kw) || (l.folder || '').toLowerCase().includes(kw))) {
+          hits.push({
+            type: 'ไฟล์', ic: '🔗', title: nm,
+            sub: `${s.name} · ${l.folder ? l.folder : 'ลิงก์'}`,
+            act: `data-act="open-search-file" data-sid="${esc(s.id)}" data-kind="link" data-id="${esc(l.id || '')}" data-name="${esc(nm)}" data-url="${esc(l.url || '')}"`
+          });
         }
       });
     });
-    DB.tasks.forEach(x => {
-      if (!kw || x.title.toLowerCase().includes(kw)) {
-        hits.push({ ic: x.done ? '☑️' : '📝', title: x.title, sub: `${x.date ? fmtDateBE(x.date) : 'งาน'}`, act: `data-act="edit-task" data-id="${x.id}"` });
+    (DB.tasks || []).forEach(x => {
+      if (!kw || (x.title || '').toLowerCase().includes(kw)) {
+        hits.push({ type: x.type === 'event' ? 'กิจกรรม' : 'งาน', ic: x.done ? '☑️' : '📝', title: x.title, sub: `${x.date ? fmtDateBE(x.date) : 'งาน'}`, act: `data-act="edit-task" data-id="${esc(x.id)}"` });
       }
     });
-    DB.plan.forEach(p => {
+    (DB.plan || []).forEach(p => {
       if (kw && (p.title || '').toLowerCase().includes(kw)) {
-        hits.push({ ic: '🗓️', title: p.title, sub: `แผนอ่าน ${fmtDateBE(p.date)}`, act: `data-act="edit-plan" data-id="${p.id}"` });
+        hits.push({ type: 'แผนอ่าน', ic: '🗓️', title: p.title, sub: `แผนอ่าน ${fmtDateBE(p.date)}`, act: `data-act="edit-plan" data-id="${esc(p.id)}"` });
       }
     });
-    box.innerHTML = hits.slice(0, 18).map(h => `<button type="button" class="cmd-item" ${h.act}>
+    const shown = hits.slice(0, 24);
+    activeIdx = 0;
+    box.innerHTML = shown.map((h, i) => `<button type="button" class="cmd-item ${i === 0 ? 'active' : ''}" role="option" aria-selected="${i === 0 ? 'true' : 'false'}" ${h.act}>
       <span>${h.ic}</span><span class="grow"><b>${esc(h.title)}</b><br><small class="muted">${esc(h.sub)}</small></span>
+      <span class="cmd-kind">${esc(h.type)}</span>
     </button>`).join('') || '<p class="muted small center" style="padding:18px">ไม่พบรายการที่ค้นหา</p>';
   };
   renderRes('');
@@ -554,7 +612,33 @@ function openCmdPalette() {
   if (inp) {
     inp.focus();
     inp.addEventListener('input', () => renderRes(inp.value));
+    inp.addEventListener('keydown', e => {
+      const items = [...document.querySelectorAll('#cmdResults .cmd-item')];
+      if (!items.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activeIdx = (activeIdx + 1) % items.length;
+        items.forEach((el, i) => { el.classList.toggle('active', i === activeIdx); el.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false'); });
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activeIdx = (activeIdx - 1 + items.length) % items.length;
+        items.forEach((el, i) => { el.classList.toggle('active', i === activeIdx); el.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false'); });
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        (items[activeIdx] || items[0])?.click();
+      }
+    });
   }
+  // Preload local IndexedDB files asynchronously and refresh results if palette is still open
+  Promise.all((DB.subjects || []).map(async s => {
+    const list = await FileStore.list(s.id).catch(() => []);
+    localBySub.set(s.id, list || []);
+  })).then(() => {
+    const curInp = document.getElementById('cmdSearchInput');
+    if (curInp && curInp.value.trim()) renderRes(curInp.value);
+  });
 }
 
 /* 14. In-App Quick File Preview */

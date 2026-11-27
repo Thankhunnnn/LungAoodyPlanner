@@ -2261,3 +2261,131 @@ html[data-dark="1"] .ch-note-box {
   .head-add-btn { padding: 7px 10px; min-height: 36px; }
   .head-add-lbl { display: none; }
 }
+
+/* ===== v143 UX/UI Overhaul: Home hierarchy, 7-day overview, Subject cards, Search highlight, File search, Accessibility & Calmer Visual Polish ===== */
+/* Higher card surface opacity for crisp text readability & calmer borders */
+.card {
+  background: color-mix(in srgb, var(--card) 94%, var(--bg1)) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .14) !important;
+}
+html[data-dark="1"] .card {
+  background: color-mix(in srgb, var(--card) 96%, #0c0e14) !important;
+  border-color: rgba(255, 255, 255, .10);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .28) !important;
+}
+.btn { box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 22%, transparent); }
+.btn.ghost { box-shadow: none; }
+
+/* Clear keyboard focus rings across interactive elements */
+:is(button, a, input, select, textarea, summary, .ch-row, .cmd-item):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Welcome screen centered single primary CTA */
+.welcome-primary {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 10px; margin: 16px 0 18px;
+}
+
+/* Home top hierarchy: 1. Today -> 2. Next Exam -> 3. Next Chapter */
+.home-top-grid {
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 14px; margin-bottom: 14px; align-items: start;
+}
+.home-top-grid > .card { margin-bottom: 0; }
+.home-right-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.home-right-col > .card { margin-bottom: 0; }
+.home-exam-card { display: flex; align-items: center; gap: 12px; }
+.home-next-exam-name { font-size: 1.05rem; line-height: 1.3; word-break: break-word; }
+.home-more-exams { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.home-mini-exam {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 6px 8px; border-radius: 10px; border: 1px solid transparent; background: color-mix(in srgb, var(--soft) 55%, transparent);
+  color: var(--text); font: inherit; font-size: .84rem; cursor: pointer;
+}
+.home-mini-exam:hover { border-color: var(--border); background: var(--soft); }
+.home-rec-title { font-size: 1rem; font-weight: 600; margin-top: 4px; line-height: 1.4; word-break: break-word; }
+.home-weak-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+@media (max-width: 960px) {
+  .home-top-grid { grid-template-columns: 1fr; }
+}
+
+/* 7-Day Overview grid (shows Exams + Tasks + Plans per day) */
+.ref-overview7 { margin-bottom: 14px; }
+.overview7-grid {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px;
+}
+.ov7-day {
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left;
+  padding: 10px 8px; border-radius: 12px; border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--soft) 58%, transparent); color: var(--text);
+  font: inherit; cursor: pointer; min-width: 0; transition: border-color .15s, background .15s;
+}
+.ov7-day:hover { border-color: var(--accent); background: var(--soft); }
+.ov7-day.is-today { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.ov7-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; font-size: .8rem; }
+.ov7-items { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ov7-empty { font-size: .74rem; color: var(--muted); }
+.ov7-pill {
+  display: block; padding: 2px 6px; border-radius: 6px; font-size: .72rem; line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: color-mix(in srgb, var(--soft2) 80%, transparent); border-left: 3px solid var(--c, var(--accent));
+}
+.ov7-pill.is-exam { background: color-mix(in srgb, var(--c, #a855f7) 16%, transparent); font-weight: 600; }
+.ov7-pill.is-hw { --c: #f59e0b; }
+.ov7-pill.is-ev { --c: #10b981; }
+.ov7-pill.is-plan { --c: #3b82f6; }
+@media (max-width: 1120px) { .overview7-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .overview7-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Subjects page: no nested scroll box, full expandable chapters, next chapter preview */
+.chapters.chapters-full { max-height: none !important; overflow-y: visible !important; }
+.subj-next-box {
+  margin: 10px 0 6px; padding: 10px 12px; border-radius: 12px;
+  background: color-mix(in srgb, var(--soft) 62%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+.subj-next-title { display: block; margin-top: 2px; font-size: .94rem; line-height: 1.4; word-break: break-word; }
+
+/* Search highlight & keyboard focus target */
+.ch-highlight {
+  animation: chPulse 2.4s ease;
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent) !important;
+}
+@keyframes chPulse {
+  0%, 25% { background: color-mix(in srgb, var(--accent) 22%, var(--card)); }
+  100% { background: color-mix(in srgb, var(--soft) 68%, var(--card)); }
+}
+.cmd-item.active { background: var(--soft); border-color: var(--accent); }
+.cmd-kind {
+  font-size: .7rem; padding: 2px 7px; border-radius: 999px;
+  background: var(--soft2); color: var(--muted); white-space: nowrap; flex-shrink: 0;
+}
+
+/* File search bar in Subject Files modal */
+.file-search-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.file-search-row input[type="search"] { flex: 1 1 200px; min-width: 0; }
+
+/* Collapsible form details (Add Subject & Study Plan) */
+.form-more {
+  margin: 10px 0 12px; padding: 8px 12px; border-radius: 12px;
+  border: 1px solid var(--border); background: color-mix(in srgb, var(--soft) 45%, transparent);
+}
+.form-more > summary {
+  cursor: pointer; font-size: .88rem; font-weight: 500; color: var(--accent);
+  list-style: none; user-select: none;
+}
+.form-more > summary::-webkit-details-marker { display: none; }
+
+/* Exam-period hidden classes notice */
+.exam-hide-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 7px 10px; margin-bottom: 8px; border-radius: 10px;
+  background: color-mix(in srgb, var(--soft) 72%, transparent);
+  border: 1px solid var(--border); font-size: .82rem; color: var(--muted);
+}
+.exam-passed { opacity: .72; }

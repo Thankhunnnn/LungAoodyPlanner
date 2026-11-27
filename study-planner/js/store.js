@@ -96,11 +96,13 @@ function replaceDB(data, fromRemote) {
   save({ fromRemote });
 }
 
-/* ===== Date helpers (local YYYY-MM-DD) ===== */
+/* ===== Date helpers (local YYYY-MM-DD, Asia/Bangkok or device local) ===== */
 const pad = n => String(n).padStart(2, '0');
+const appNow = () => (typeof window !== 'undefined' && Number.isFinite(window.__APP_NOW_MS) ? new Date(window.__APP_NOW_MS) : new Date());
+const nowHM = (d = appNow()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const toDateStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parseDate = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-const todayStr = () => toDateStr(new Date());
+const todayStr = () => toDateStr(appNow());
 const addDays = (s, n) => { const d = parseDate(s); d.setDate(d.getDate() + n); return toDateStr(d); };
 const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 86400000);
 const TH_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -135,9 +137,83 @@ function subjectProgress(s) {
   const total = s.chapters.length, done = s.chapters.filter(c => c.done).length;
   return { total, done, pct: total ? Math.round(done / total * 100) : 0 };
 }
-function upcomingExams() {
-  const t = todayStr();
-  return DB.subjects.filter(s => s.examDate && s.examDate >= t).sort((a, b) => (a.examDate + (a.examTime || '')).localeCompare(b.examDate + (b.examTime || '')));
+function subjectExams(s) {
+  if (!s) return [];
+  const rounds = [];
+  const seen = new Set();
+  const pushRound = (r, fallbackId) => {
+    if (!r || !r.date) return;
+    const date = String(r.date).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const time = String(r.time || '').trim();
+    const endTime = String(r.endTime || '').trim();
+    const key = `${date}|${time}|${endTime}|${String(r.label || '').trim()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    rounds.push({
+      examId: r.id || fallbackId,
+      examDate: date,
+      examTime: time,
+      examEndTime: endTime,
+      room: r.room != null ? String(r.room) : (s.room || ''),
+      examLabel: String(r.label || '').trim(),
+    });
+  };
+  if (Array.isArray(s.exams) && s.exams.length) {
+    s.exams.forEach((r, idx) => pushRound(r, `${s.id}-ex-${idx}`));
+  }
+  if (s.examDate) {
+    pushRound({ id: `${s.id}-main`, date: s.examDate, time: s.examTime || '', endTime: s.examEndTime || '', room: s.room || '', label: '' }, `${s.id}-main`);
+  }
+  return rounds.sort((a, b) => (a.examDate + (a.examTime || '23:59')).localeCompare(b.examDate + (b.examTime || '23:59')));
+}
+function examRoundStatus(round, now = appNow()) {
+  const t = toDateStr(now);
+  const hm = nowHM(now);
+  const dLeft = daysBetween(t, round.examDate);
+  if (round.examDate < t) {
+    return { state: 'done', isUpcoming: false, daysLeft: dLeft, label: 'สอบเสร็จแล้ว', shortLabel: 'สอบแล้ว', timeNote: round.examTime || 'ยังไม่ระบุเวลา' };
+  }
+  if (round.examDate > t) {
+    const lbl = dLeft === 1 ? 'พรุ่งนี้' : `อีก ${dLeft} วัน`;
+    return { state: 'upcoming', isUpcoming: true, daysLeft: dLeft, label: lbl, shortLabel: lbl, timeNote: round.examTime || 'ยังไม่ระบุเวลา' };
+  }
+  if (!round.examTime) {
+    return { state: 'today_no_time', isUpcoming: true, daysLeft: 0, label: 'สอบวันนี้ · ยังไม่ระบุเวลา', shortLabel: 'ยังไม่ระบุเวลา', timeNote: 'ยังไม่ระบุเวลา' };
+  }
+  if (hm < round.examTime) {
+    return { state: 'upcoming', isUpcoming: true, daysLeft: 0, label: `สอบวันนี้ ${round.examTime}`, shortLabel: `วันนี้ ${round.examTime}`, timeNote: round.examTime };
+  }
+  if (round.examEndTime) {
+    if (hm < round.examEndTime) {
+      return { state: 'ongoing', isUpcoming: false, daysLeft: 0, label: 'กำลังสอบ', shortLabel: 'กำลังสอบ', timeNote: `${round.examTime}–${round.examEndTime}` };
+    }
+    return { state: 'done', isUpcoming: false, daysLeft: 0, label: 'สอบเสร็จแล้ว', shortLabel: 'สอบเสร็จแล้ว', timeNote: `${round.examTime}–${round.examEndTime}` };
+  }
+  return { state: 'started', isUpcoming: false, daysLeft: 0, label: 'ผ่านเวลาเริ่มสอบแล้ว', shortLabel: 'ผ่านเวลาเริ่มสอบแล้ว', timeNote: round.examTime };
+}
+function allExamRounds(now = appNow()) {
+  const out = [];
+  (DB.subjects || []).forEach(s => {
+    subjectExams(s).forEach(r => {
+      const st = examRoundStatus(r, now);
+      out.push({ ...s, subjectId: s.id, ...r, examStatus: st });
+    });
+  });
+  return out.sort((a, b) => (a.examDate + (a.examTime || '23:59')).localeCompare(b.examDate + (b.examTime || '23:59')) || (a.name || '').localeCompare(b.name || ''));
+}
+function upcomingExams(now = appNow()) {
+  return allExamRounds(now).filter(r => r.examStatus.isUpcoming);
+}
+function examsOnDate(iso, now = appNow()) {
+  return allExamRounds(now).filter(r => r.examDate === iso);
+}
+function nextExamForSubject(s, now = appNow()) {
+  const rounds = subjectExams(s).map(r => ({ ...s, subjectId: s.id, ...r, examStatus: examRoundStatus(r, now) }));
+  return rounds.find(r => r.examStatus.isUpcoming) || rounds[rounds.length - 1] || null;
+}
+function examStateSignature(now = appNow()) {
+  return `${toDateStr(now)}|` + allExamRounds(now).map(r => `${r.examId}:${r.examStatus.state}`).join(',');
 }
 function minutesOn(date, subjectId) {
   return DB.sessions.filter(x => x.date === date && (!subjectId || x.subjectId === subjectId)).reduce((a, x) => a + x.minutes, 0);

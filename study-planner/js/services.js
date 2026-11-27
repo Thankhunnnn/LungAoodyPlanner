@@ -19,8 +19,8 @@ const Notifier = {
     const parts = [];
     const items = planForDate(t).filter(p => !p.done);
     parts.push(items.length ? items.map(p => `• ${subjectName(p.subjectId)}: ${p.title}`).join('\n') : 'วันนี้ไม่มีแผนอ่าน 🎉');
-    DB.subjects.filter(s => s.examDate === t).forEach(s => parts.push(`🎯 วันนี้สอบ ${s.name} ${s.examTime || ''} สู้ๆ!`));
-    DB.subjects.filter(s => s.examDate === tm).forEach(s => parts.push(`⚠️ พรุ่งนี้สอบ ${s.name}`));
+    examsOnDate(t).filter(r => r.examStatus.isUpcoming).forEach(r => parts.push(`🎯 วันนี้สอบ ${r.name}${r.examLabel ? ` (${r.examLabel})` : ''} ${r.examTime || 'ยังไม่ระบุเวลา'} สู้ๆ!`));
+    examsOnDate(tm).forEach(r => parts.push(`⚠️ พรุ่งนี้สอบ ${r.name}${r.examLabel ? ` (${r.examLabel})` : ''}`));
     DB.tasks.filter(x => {
       if (x.done || !x.date) return false;
       const dLeft = daysBetween(t, x.date);
@@ -44,18 +44,18 @@ const Notifier = {
     return parts.join('\n');
   },
   check() {
-    const t = todayStr(), tm = addDays(t, 1), now = new Date();
-    const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const now = appNow(), t = toDateStr(now), tm = addDays(t, 1);
+    const hm = nowHM(now);
     if (DB.prefs.notify && hm >= (DB.prefs.notifyTime || '08:00') && LOCAL.lastNotify.daily !== t) {
       LOCAL.lastNotify.daily = t; saveLocal();
       this.show('วันนี้ต้องอ่านอะไรบ้าง 📖', this.dailyText());
     }
     // แจ้งเตือนล่วงหน้า: สอบ (1 วัน) + งาน/กิจกรรม/อ่านหนังสือ (ตามจำนวนวันก่อนหน้า)
-    DB.subjects.filter(s => s.examDate === tm).forEach(s => {
-      const k = 'eve_exam_' + s.id;
+    examsOnDate(tm, now).forEach(r => {
+      const k = 'eve_exam_' + r.examId;
       if (LOCAL.lastNotify[k] === t) return;
       LOCAL.lastNotify[k] = t; saveLocal();
-      this.show(`⚠️ พรุ่งนี้สอบ ${s.name}!`, `${fmtDateLong(s.examDate)}${s.examTime ? ' เวลา ' + s.examTime : ''}${s.room ? ' · ' + s.room : ''} เตรียมตัวให้พร้อมนะ 💪`);
+      this.show(`⚠️ พรุ่งนี้สอบ ${r.name}!`, `${fmtDateLong(r.examDate)}${r.examTime ? ' เวลา ' + r.examTime : ' · ยังไม่ระบุเวลา'}${r.room ? ' · ' + r.room : ''} เตรียมตัวให้พร้อมนะ 💪`);
     });
     DB.tasks.filter(x => !x.done && x.date && x.remind !== false).forEach(x => {
       const dLeft = daysBetween(t, x.date);
@@ -104,7 +104,7 @@ const Notifier = {
 
 /* ===== Pomodoro timer ===== */
 const Timer = {
-  mode: 'work', flowMode: false, endAt: 0, remaining: null, flowElapsed: 0, running: false, round: 0, subjectId: '', startedAt: 0,
+  mode: 'work', flowMode: false, endAt: 0, remaining: null, flowElapsed: 0, running: false, round: 0, subjectId: '', chapterId: '', startedAt: 0,
   dur(m = this.mode) { const p = DB.prefs.pomo; return (m === 'short' ? p.short : m === 'long' ? p.long : p.work) * 60; },
   left() {
     if (this.flowMode) return this.running ? this.flowElapsed + Math.max(0, Math.round((Date.now() - this.startedAt) / 1000)) : this.flowElapsed;

@@ -13,10 +13,12 @@ function autoSchedule() {
   DB.plan = DB.plan.filter(p => p.done || !p.auto);
   const manualPlanned = new Set(DB.plan.filter(p => p.chapterId && !p.done).map(p => p.chapterId));
 
+  const upBySub = new Map();
+  upcomingExams().forEach(r => { if (r.examDate > today && !upBySub.has(r.subjectId)) upBySub.set(r.subjectId, r.examDate); });
   const subs = DB.subjects
-    .filter(s => s.examDate && s.examDate > today)
+    .filter(s => upBySub.has(s.id))
     .map(s => ({
-      s,
+      s: { ...s, examDate: upBySub.get(s.id) },
       queue: s.chapters
         .filter(c => !c.done && !manualPlanned.has(c.id))
         .sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0)),
