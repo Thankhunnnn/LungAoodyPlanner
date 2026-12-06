@@ -1020,6 +1020,8 @@ const Views = {
       </div>
     </div>
 
+    ${studySuggestionsHTML()}
+
     <!-- ภาพรวม 7 วัน (รวม งาน, วันสอบ, แผนอ่าน แยกตามวันพร้อมชนิดรายการ) -->
     <section class="card ref-overview7">
       <div class="card-head">
@@ -1210,7 +1212,7 @@ const Views = {
       </div>
     </section>`}
     ${urgentStrip}
-    ${overdue.length ? `<section class="card warn-card"><div class="card-head"><h2>⚠️ ค้างอยู่ (${overdue.length})</h2><button type="button" class="btn small" data-act="auto-reschedule">✨ จัดตารางงานค้างใหม่</button></div>${overdue.map(renderTodoEntry).join('')}</section>` : ''}
+    ${overdue.length ? `<section class="card warn-card"><div class="card-head"><h2>⚠️ ค้างอยู่ (${overdue.length})</h2><button type="button" class="btn small" data-act="auto-reschedule">ดูตัวอย่างแผนอ่านชดเชย</button></div>${overdue.map(renderTodoEntry).join('')}</section>` : ''}
     <section class="card">
       ${filterBar}
       ${batchBar}
@@ -2419,6 +2421,41 @@ async function filesRender() {
   setModalBody(`${folderBarHTML}
     ${!unifiedRows.length ? empty('📁', 'ยังไม่มีไฟล์หรือลิงก์ในหมวดนี้', `<button class="btn small" data-act="file-tab" data-t="upload">+ เพิ่มไฟล์ / ลิงก์</button>`) : unifiedRows.join('')}`);
 }
+function studySuggestionsHTML() {
+  const budget = App.studyBudget || 30;
+  const { minutes, choices } = studySuggestions(budget);
+  return `<section class="card">
+    <div class="card-head"><h2>${ico('book', 17)} วันนี้อ่านอะไรดี?</h2></div>
+    <div class="row wrap" aria-label="เวลาที่มีวันนี้">
+      ${[30, 60, 120].map(n => `<button class="pill ${n === budget ? 'active' : ''}" aria-pressed="${n === budget}" data-act="study-budget" data-minutes="${n}">${n} นาที</button>`).join('')}
+    </div>
+    ${choices.length ? choices.map(({ s, c, exam, confidence }) => `<div class="item study-suggestion">
+      <div class="grow"><b>${esc(c.title)}</b><br><small class="muted">${esc(s.name)} · ${c.done ? 'ทบทวน' : 'ยังอ่านไม่จบ'} · ${exam ? esc(exam.examStatus.label) : 'ไม่มีวันสอบที่กำลังจะมาถึง'}</small></div>
+      <label class="small">ความมั่นใจ <select data-chg="study-confidence" data-sid="${esc(s.id)}" data-cid="${esc(c.id)}">
+        ${['ยังไม่ประเมิน', 'ต่ำ', 'พอใช้', 'มั่นใจ'].map((label, i) => `<option value="${i}" ${i === confidence ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+      <button class="btn small" data-act="smart-focus" data-sid="${esc(s.id)}" data-cid="${esc(c.id)}">${Timer.running ? 'ไปตัวจับเวลา' : `เริ่มโฟกัส ${minutes} นาที`}</button>
+    </div>`).join('') : `<p class="muted small">${minutes > budget ? 'เวลาที่เลือกสั้นกว่ารอบโฟกัสที่ตั้งไว้' : 'ยังไม่มีบทค้างหรือบทที่ประเมินว่าควรทบทวน'}</p>`}
+  </section>`;
+}
+function studyReplanKey({ moves, deferred }) {
+  return JSON.stringify([DB.term, moves.map(({ p, date }) => [p.id, p.date, p.time, p.endTime, date]),
+    deferred.map(({ p }) => p.id)]);
+}
+function openStudyReplan() {
+  const proposal = previewMissedStudy();
+  App.studyReplanKey = studyReplanKey(proposal);
+  const { moves, deferred } = proposal;
+  const topic = ({ subject, chapter }) => `${esc(subject.name)} · ${esc(chapter.title)}`;
+  openModal('ตัวอย่างแผนอ่านชดเชย', `
+    <p class="muted small">ใช้จำนวนบทต่อวันจากการตั้งค่าและข้ามวันพัก บทที่ไม่มีวันสอบจะจัดภายใน 7 วัน รายการที่ย้ายจะเลือกเวลาใหม่ได้ภายหลัง</p>
+    ${moves.length ? `<ul>${moves.map(entry => `<li>${topic(entry)} · ${fmtDate(entry.p.date)} → ${fmtDate(entry.date)}</li>`).join('')}</ul>` : '<p>ไม่มีบทค้างที่ย้ายลงแผนได้ในช่วงนี้</p>'}
+    ${deferred.length ? `<p class="chip warn">เวลาอ่านไม่พอสำหรับอีก ${deferred.length} บท</p>
+      <p>บทที่เสนอให้เลื่อนไว้ก่อนและจะคงอยู่ในรายการค้าง</p>
+      <ul>${deferred.map(entry => `<li>${topic(entry)}</li>`).join('')}</ul>` : ''}
+    <div class="row end wrap"><button class="btn ghost" data-act="close-modal">ยกเลิก</button>
+      ${moves.length ? '<button class="btn" data-act="apply-study-replan">ยืนยันใช้แผนนี้</button>' : ''}</div>`);
+}
 function unscheduledExamHTML() {
   if (!DB.subjects.length) return empty("🎯", "ยังไม่มีวิชา", '<button class="btn small" data-act="go" data-tab="subjects">ไปเพิ่มวิชา</button>');
   return DB.subjects.filter(s => !subjectExams(s).length).map(s => `<div class="item"><span class="grow"><b>${esc(s.name)}</b><br><small class="muted">ยังไม่กำหนดวันสอบ</small></span><button class="btn small ghost" data-act="edit-subject" data-id="${esc(s.id)}">เพิ่มวันสอบ</button></div>`).join("");
@@ -3559,33 +3596,21 @@ const Actions = {
   'tour-open': () => AppTour.open(0),
   'tour-step': el => AppTour.open(Number(el.dataset.i || 0)),
   'tour-done': () => AppTour.done(),
-  'auto-reschedule': () => {
-    const t = todayStr();
-    const odPlans = DB.plan.filter(p => !p.done && p.date < t);
-    const odTasks = DB.tasks.filter(x => !x.done && x.date && x.date < t);
-    const total = odPlans.length + odTasks.length;
-    if (!total) return App.toast('ไม่มีงานค้างที่ต้องจัดตารางใหม่แล้ว ✓');
-    UndoStack.push(`จัดตารางงานค้าง ${total} รายการ`);
-    const prevPlans = odPlans.map(p => [p, p.date]);
-    const prevTasks = odTasks.map(x => [x, x.date]);
-    const bySub = {};
-    odPlans.forEach(p => { const k = p.subjectId || '_'; (bySub[k] = bySub[k] || []).push(p); });
-    Object.entries(bySub).forEach(([sid, list]) => {
-      const s = subjectById(sid);
-      const daysUntil = s?.examDate && s.examDate > t ? Math.max(1, daysBetween(t, s.examDate)) : 1;
-      const span = Math.min(daysUntil, Math.max(1, list.length));
-      list.forEach((p, idx) => {
-        const offset = span > 1 ? Math.floor((idx * span) / list.length) : 0;
-        p.date = addDays(t, offset);
-      });
-    });
-    odTasks.forEach(x => { x.date = t; });
+  'study-budget': el => { App.studyBudget = Number(el.dataset.minutes); App.render(); },
+  'auto-reschedule': () => openStudyReplan(),
+  'apply-study-replan': () => {
+    const current = previewMissedStudy();
+    if (App.studyReplanKey !== studyReplanKey(current)) {
+      openStudyReplan();
+      return App.toast('ข้อมูลเปลี่ยนแล้ว กรุณาตรวจแผนล่าสุดก่อนยืนยัน');
+    }
+    if (!current.moves.length) return;
+    UndoStack.push('จัดแผนอ่านชดเชย');
+    current.moves.forEach(({ p, date }) => Object.assign(p, { date, time: '', endTime: '' }));
+    App.studyReplanKey = '';
+    closeModal();
     save();
-    App.toast(`จัดตารางงานค้าง ${total} รายการใหม่แล้ว ✨`, 5000, () => {
-      prevPlans.forEach(([p, d]) => { p.date = d; });
-      prevTasks.forEach(([x, d]) => { x.date = d; });
-      save();
-    });
+    App.toast(`จัดแผนอ่านชดเชยแล้ว ${current.moves.length} บท`);
   },
   'go-timetable': () => { closeModal(); App.go('calendar'); App.calView = 'timetable'; App.calViewPicked = true; App.render(); },
   'toggle-timetable': () => {
@@ -4379,6 +4404,12 @@ const Changes = {
     const files = [...(el.files || [])];
     el.value = '';
     if (files.length) addChatFiles(files);
+  },
+  'study-confidence': el => {
+    const c = subjectById(el.dataset.sid)?.chapters.find(c => c.id === el.dataset.cid);
+    if (!c) return;
+    c.confidence = Number(el.value) || 0;
+    save();
   },
   'ch-conf': el => {
     const s = subjectById(el.dataset.sid);

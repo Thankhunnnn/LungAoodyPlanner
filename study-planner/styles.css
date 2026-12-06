@@ -2389,3 +2389,6 @@ html[data-dark="1"] .card {
   border: 1px solid var(--border); font-size: .82rem; color: var(--muted);
 }
 .exam-passed { opacity: .72; }
+
+.study-suggestion { flex-wrap: wrap; }
+.study-suggestion > .grow { min-width: min(100%, 12rem); overflow-wrap: anywhere; }

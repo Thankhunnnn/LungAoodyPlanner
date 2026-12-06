@@ -56,3 +56,55 @@ function autoSchedule() {
 function planForDate(d) {
   return DB.plan.filter(p => p.date === d).sort((a, b) => (a.done - b.done) || subjectName(a.subjectId).localeCompare(subjectName(b.subjectId)));
 }
+
+function studySuggestions(budget, now = appNow()) {
+  const minutes = Math.max(1, Number(DB.prefs.pomo?.work) || 25);
+  const exams = upcomingExams(now);
+  const choices = DB.subjects.flatMap(s => {
+    const exam = exams.find(r => r.subjectId === s.id);
+    return s.chapters.map(c => ({ s, c, exam, confidence: Number(c.confidence) || 0 }))
+      .filter(({ c, confidence }) => !c.done || (confidence > 0 && confidence <= 2));
+  });
+  choices.sort((a, b) => Number(!a.exam) - Number(!b.exam)
+    || (a.exam && b.exam ? (a.exam.examDate + (a.exam.examTime || '23:59')).localeCompare(b.exam.examDate + (b.exam.examTime || '23:59')) : 0)
+    || Number(a.c.done) - Number(b.c.done)
+    || (a.confidence || 3) - (b.confidence || 3));
+  return { minutes, choices: choices.slice(0, Math.min(3, Math.floor(budget / minutes))) };
+}
+
+function previewMissedStudy(now = appNow()) {
+  const today = toDateStr(now);
+  const perDay = Math.max(1, parseInt(DB.prefs.chaptersPerDay) || 1);
+  const key = p => JSON.stringify([p.subjectId, p.chapterId]);
+  const future = DB.plan.filter(p => p.date >= today);
+  const usedTopics = new Set(future.map(key));
+  const exams = upcomingExams(now);
+  const candidates = DB.plan.filter(p => !p.done && p.date && p.date < today && p.chapterId && p.kind === 'read')
+    .flatMap(p => {
+      const subject = subjectById(p.subjectId);
+      const chapter = subject?.chapters.find(c => c.id === p.chapterId);
+      if (!chapter || chapter.done || usedTopics.has(key(p))) return [];
+      const exam = exams.find(r => r.subjectId === subject.id);
+      const deadline = exam?.examDate || (subjectExams(subject).length ? today : addDays(today, 7));
+      return [{ p, subject, chapter, deadline }];
+    }).sort((a, b) => a.deadline.localeCompare(b.deadline)
+      || (Number(a.chapter.confidence) || 3) - (Number(b.chapter.confidence) || 3)
+      || (Number(b.chapter.weight) || 0) - (Number(a.chapter.weight) || 0));
+  const slotsUsed = new Map();
+  future.forEach(p => slotsUsed.set(p.date, (slotsUsed.get(p.date) || 0) + 1));
+  const moves = [], deferred = [];
+  for (const entry of candidates) {
+    const { p, deadline } = entry;
+    const topic = key(p);
+    if (usedTopics.has(topic)) continue;
+    usedTopics.add(topic);
+    let date = today;
+    while (date < deadline && (isBlackoutDate(date) || (slotsUsed.get(date) || 0) >= perDay)) date = addDays(date, 1);
+    if (date >= deadline) deferred.push(entry);
+    else {
+      slotsUsed.set(date, (slotsUsed.get(date) || 0) + 1);
+      moves.push({ ...entry, date });
+    }
+  }
+  return { moves, deferred };
+}
