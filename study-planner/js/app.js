@@ -83,18 +83,16 @@ function autoLinkClassesToSubjects() {
 }
 
 function examCutoffDate() {
-  const dates = allExamRounds().map(r => r.examDate).filter(Boolean).sort();
-  return dates.length ? weekStart(dates[0]) : '';
+  const next = upcomingExams()[0];
+  return next ? weekStart(next.examDate) : '';
 }
-function lastExamDate() {
-  const dates = allExamRounds().map(r => r.examDate).filter(Boolean).sort();
-  return dates.length ? dates[dates.length - 1] : '';
+function timetableHidden() {
+  return LOCAL.hiddenTimetableTerms?.includes(DB.term) || false;
 }
 function isClassesHiddenByExam(d) {
-  if (!d || !(DB.classes || []).length) return false;
-  if (DB.prefs.hideClassesInExam === false || App.calShowClasses) return false;
+  if (!d || !DB.classes.length || App.calShowClasses) return false;
   const cut = examCutoffDate();
-  return !!(cut && d >= cut);
+  return timetableHidden() || (DB.prefs.hideClassesInExam !== false && !!cut && d >= cut);
 }
 function classesOnDate(d) {
   if (!d) return [];
@@ -927,7 +925,7 @@ const Views = {
           <h2>${ico('check', 17)} วันนี้ต้องทำอะไร</h2>
           <span class="chip accent">${todayListCount} รายการ</span>
         </div>
-        ${todayClassesHidden ? `<div class="exam-hide-notice"><span>📚 ซ่อนคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>` : (App.calShowClasses && (DB.classes || []).length && examCutoffDate() && t >= examCutoffDate() ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '')}
+        ${todayClassesHidden ? `<div class="exam-hide-notice"><span>📚 คาบเรียนถูกซ่อนไว้</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>` : (App.calShowClasses && (DB.classes || []).length && examCutoffDate() && t >= examCutoffDate() ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '')}
         <form class="quick-add-row" data-form="quick-todo">
           <input name="title" type="text" placeholder="+ พิมพ์ชื่องานวันนี้แล้วกด Enter..." maxlength="200" aria-label="เพิ่มงานวันนี้แบบด่วน">
           <button type="submit" class="mini-btn quick-add-btn" aria-label="เพิ่ม">${ico('plus', 16)}</button>
@@ -1000,6 +998,7 @@ const Views = {
             <h2>${ico('book', 17)} อ่านบทไหนต่อ</h2>
             <span class="muted small">รวม ${doneCh}/${totCh} บท (${overallPct}%)</span>
           </div>
+          ${!exams.length ? '<p class="muted small">ยังไม่มีวันสอบที่กำลังจะมาถึง</p>' : ''}
           ${recSub && recCh ? `<div class="home-rec-ch">
             <div style="margin-bottom:8px">
               <span class="tag" style="--c:${safeColor(recSub.color)}">${esc(recSub.name)}</span>
@@ -1011,7 +1010,8 @@ const Views = {
               <button type="button" class="btn small ghost" data-act="open-chapter" data-sid="${recSub.id}" data-cid="${recCh.id}">เปิดบทถัดไป</button>
               <button type="button" class="btn small ghost" data-act="chapter-open-doc" data-sid="${recSub.id}" data-cid="${recCh.id}">📄 เปิดเอกสาร</button>
             </div>
-          </div>` : `<p class="muted small" style="margin:4px 0">${totCh ? 'อ่านครบทุกบทที่กำลังจะสอบแล้ว! พร้อมทบทวนได้เลย 🎉' : 'ยังไม่มีบทเรียน — ไปเพิ่มบทในหน้าวิชาได้เลย'}</p>`}
+          </div>` : `<p class="muted small" style="margin:4px 0">${!totCh ? 'ยังไม่มีบทเรียน — ไปเพิ่มบทในหน้าวิชาได้เลย' : exams.length && exams.some(r => subjectProgress(r).total) ? 'อ่านครบทุกบทที่กำลังจะสอบแล้ว!' : doneCh === totCh ? 'อ่านครบทุกบทแล้ว' : exams.length ? 'ยังไม่มีบทเรียนในวิชาที่กำลังจะสอบ' : ''}</p>`}
+          ${doneCh < totCh ? `<button class="btn ghost small" data-act="unread-chapters">อ่านบทที่ค้าง (${totCh - doneCh})</button>` : ''}
           ${weakChapters.length ? `<div class="home-weak-strip">
             <small class="muted">ควรทบทวนด่วน:</small>
             ${weakChapters.slice(0, 2).map(({ s, c, cf }) => `<button type="button" class="chip" data-act="open-chapter" data-sid="${s.id}" data-cid="${c.id}">${cf === 1 ? '🔴' : '🟠'} ${esc(c.title)}</button>`).join('')}
@@ -1321,7 +1321,7 @@ const Views = {
     if (view === 'timeline') {
       const tlIso = App.tlDate || todayStr();
       const hiddenNotice = isClassesHiddenByExam(tlIso)
-        ? `<div class="exam-hide-notice"><span>📚 ซ่อนคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>`
+        ? `<div class="exam-hide-notice"><span>📚 คาบเรียนถูกซ่อนไว้</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>`
         : (App.calShowClasses && (DB.classes || []).length && examCutoffDate() && tlIso >= examCutoffDate()
           ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '');
       return `${switcher}<section class="card">${hiddenNotice}${timelineHTML(tlIso)}</section>`;
@@ -1329,11 +1329,9 @@ const Views = {
 
     if (view === 'timetable') {
       const t = todayStr();
-      const lastEx = lastExamDate();
-      const cut = examCutoffDate();
-      const autoHiddenAfterExam = !!(lastEx && t > lastEx && DB.prefs.hideClassesInExam !== false);
-      const classes = autoHiddenAfterExam ? [] : (DB.classes || []);
-      const inExamPeriod = !!(cut && t >= cut && !autoHiddenAfterExam && DB.prefs.hideClassesInExam !== false);
+      const hidden = timetableHidden();
+      const classes = DB.classes;
+      const inExamPeriod = !hidden && isClassesHiddenByExam(t);
       const toMin = s => { const [h, m] = (s || '08:00').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
       let minH = 8, maxH = 25;
       classes.forEach(c => {
@@ -1354,7 +1352,7 @@ const Views = {
       return `
       <section class="card">
         ${switcher}
-        ${autoHiddenAfterExam ? empty('🎉', 'สอบครบทุกวิชาแล้ว — ตารางเรียนเทอมนี้ถูกซ่อนอัตโนมัติ', `<button class="btn small ghost" data-act="toggle-exam-classes">แสดงตารางเรียนเดิม</button>`) : `${inExamPeriod ? `<div class="muted small" style="margin-bottom:8px">📚 เข้าสู่สัปดาห์สอบแล้ว — ซ่อนคาบเรียนบนปฏิทินและ Today list อัตโนมัติ</div>` : ''}<div class="row wrap" style="margin-bottom:10px;justify-content:space-between;align-items:center">
+        ${hidden ? empty('🎉', 'ตารางเรียนเทอมนี้ถูกซ่อนไว้', `<button class="btn small ghost" data-act="toggle-timetable">แสดงตารางเรียน</button>`) : `${inExamPeriod ? `<div class="muted small" style="margin-bottom:8px">📚 เข้าสู่สัปดาห์สอบแล้ว — ซ่อนคาบเรียนบนปฏิทินและ Today list อัตโนมัติ</div>` : ''}<div class="row wrap" style="margin-bottom:10px;justify-content:space-between;align-items:center">
           <div class="pills" style="margin:0">
             <button type="button" class="pill ${ttMode === 'agenda' ? 'active' : ''}" data-act="tt-mode" data-m="agenda">มุมมองรายวัน</button>
             <button type="button" class="pill ${ttMode === 'grid' ? 'active' : ''}" data-act="tt-mode" data-m="grid">ตารางทั้งสัปดาห์</button>
@@ -1415,13 +1413,14 @@ const Views = {
           <button class="btn ghost small" data-act="tt-png">⬇️ PNG</button>
           ${(ttMode === 'grid' || agClasses.length > 0) ? `<button class="btn small" data-act="add-class">+ เพิ่มคาบเรียน</button>` : ''}
           <span class="grow"></span>
+          <button class="btn ghost small" data-act="toggle-timetable">ซ่อนตารางเรียนเทอมนี้</button>
         </div>`}
       </section>
       <section class="card">
         <div class="card-head"><h2>${ico('target', 18)} ตารางสอบ</h2></div>
         ${(() => {
           const withExam = allExamRounds();
-          return withExam.length ? withExam.map(r => {
+          return withExam.map(r => {
             const st = r.examStatus;
             const p = subjectProgress(r);
             return `<div class="item ${st.isUpcoming ? '' : 'done'}">
@@ -1433,7 +1432,7 @@ const Views = {
               </span>
               <button class="mini-btn" data-act="edit-subject" data-id="${r.subjectId}" aria-label="แก้ไขวันสอบ ${esc(r.name)}">✎</button>
             </div>`;
-          }).join('') : empty('🎯', 'ยังไม่มีวิชาที่กำหนดวันสอบ', `<button class="btn small" data-act="go" data-tab="subjects">${DB.subjects.length ? 'กำหนดวันสอบ' : 'ไปเพิ่มวิชา'}</button>`);
+          }).join('') + unscheduledExamHTML();
         })()}
       </section>`;
     }
@@ -1459,11 +1458,11 @@ const Views = {
     }
     const calCut = examCutoffDate();
     const monthEnd = toDateStr(new Date(y, m, 0));
-    const monthHiddenByExam = !!(calCut && monthEnd >= calCut && DB.prefs.hideClassesInExam !== false && !App.calShowClasses && (DB.classes || []).length);
+    const monthHiddenByExam = isClassesHiddenByExam(monthEnd);
     return `
     <section class="card">
       ${switcher}
-      ${monthHiddenByExam ? `<div class="exam-hide-notice"><span>📚 ซ่อนคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>` : (App.calShowClasses && calCut && monthEnd >= calCut && (DB.classes || []).length ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '')}
+      ${monthHiddenByExam ? `<div class="exam-hide-notice"><span>📚 คาบเรียนถูกซ่อนไว้</span><button type="button" class="mini-btn" data-act="toggle-view-classes">แสดงคาบเรียน</button></div>` : (App.calShowClasses && calCut && monthEnd >= calCut && (DB.classes || []).length ? `<div class="exam-hide-notice"><span>📚 กำลังแสดงคาบเรียนช่วงสอบ</span><button type="button" class="mini-btn" data-act="toggle-view-classes">ซ่อนคาบเรียนช่วงสอบ</button></div>` : '')}
       <div class="toolbar">
         <button class="icon-btn" data-act="cal-nav" data-dir="-1" aria-label="เดือนก่อน">‹</button>
         <h2 class="cal-title">${TH_MONTHS_FULL[m - 1]} ${y + 543}</h2>
@@ -2420,6 +2419,10 @@ async function filesRender() {
   setModalBody(`${folderBarHTML}
     ${!unifiedRows.length ? empty('📁', 'ยังไม่มีไฟล์หรือลิงก์ในหมวดนี้', `<button class="btn small" data-act="file-tab" data-t="upload">+ เพิ่มไฟล์ / ลิงก์</button>`) : unifiedRows.join('')}`);
 }
+function unscheduledExamHTML() {
+  if (!DB.subjects.length) return empty("🎯", "ยังไม่มีวิชา", '<button class="btn small" data-act="go" data-tab="subjects">ไปเพิ่มวิชา</button>');
+  return DB.subjects.filter(s => !subjectExams(s).length).map(s => `<div class="item"><span class="grow"><b>${esc(s.name)}</b><br><small class="muted">ยังไม่กำหนดวันสอบ</small></span><button class="btn small ghost" data-act="edit-subject" data-id="${esc(s.id)}">เพิ่มวันสอบ</button></div>`).join("");
+}
 function openAllExamsModal() {
   const all = allExamRounds();
   const exams = all.filter(r => r.examStatus.isUpcoming);
@@ -2427,6 +2430,7 @@ function openAllExamsModal() {
   openModal(`${ico('target', 17)} นับถอยหลังวันสอบทั้งหมด`, `
     ${exams.length ? `<div class="cd-grid">${exams.map(countdownCard).join('')}</div>` : empty(ico('calendar', 30), 'ไม่มีสอบถัดไปที่กำลังจะมาถึง', `<button class="btn small" data-act="go-timetable">ไปตารางสอบ</button>`)}
     ${past.length ? `<div style="margin-top:16px"><h3>ผ่านเวลาเริ่มสอบ / สอบแล้ว (${past.length})</h3><div class="cd-grid" style="opacity:.65">${past.map(countdownCard).join('')}</div></div>` : ''}
+    ${unscheduledExamHTML()}
   `, true);
 }
 async function collectSubjectRows(sid) {
@@ -2978,7 +2982,6 @@ const Actions = {
   'del-plan': el => { DB.plan = DB.plan.filter(x => x.id !== el.dataset.id); save(); refreshDayModal(); },
 
   // timetable
-  'go-timetable': () => { App.tab = 'calendar'; App.calView = 'timetable'; location.hash = 'calendar'; App.render(); window.scrollTo({ top: 0 }); },
   'cal-view': el => {
     App.calView = el.dataset.v;
     App.calViewPicked = true;
@@ -3584,7 +3587,18 @@ const Actions = {
       save();
     });
   },
-  'go-timetable': () => { App.calView = 'timetable'; App.go('calendar'); },
+  'go-timetable': () => { closeModal(); App.go('calendar'); App.calView = 'timetable'; App.calViewPicked = true; App.render(); },
+  'toggle-timetable': () => {
+    const terms = new Set(LOCAL.hiddenTimetableTerms || []);
+    if (terms.has(DB.term)) terms.delete(DB.term);
+    else terms.add(DB.term);
+    LOCAL.hiddenTimetableTerms = [...terms];
+    saveLocal();
+    App.render();
+  },
+  'unread-chapters': () => openModal('อ่านบทที่ค้าง', DB.subjects.flatMap(s =>
+    s.chapters.filter(c => !c.done).map(c => `<div class="item"><button class="btn ghost" data-act="open-chapter" data-sid="${esc(s.id)}" data-cid="${esc(c.id)}">${esc(s.name)} · ${esc(c.title)}</button></div>`)).join('')),
+
   'timer-stoplog': () => Timer.stopAndLog(),
   'timer-skip': () => { Timer.mode = Timer.mode === 'work' ? 'short' : 'work'; Timer.reset(); App.render(); },
   'timer-mode': el => { Timer.setMode(el.dataset.mode || el.dataset.m || 'work'); App.render(); },
