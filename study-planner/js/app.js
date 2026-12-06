@@ -339,7 +339,10 @@ const App = {
 
   go(tab) {
     if (tab === 'plan') { this.todoSub = ''; }
-    else if (tab === 'calendar' && this.tab !== 'calendar') { this.calView = 'month'; }
+    else if (tab === 'calendar' && this.tab !== 'calendar') {
+      if (this.calView === 'combined') this.calMonth = this.previousCalendarMonth;
+      this.calView = 'month';
+    }
     location.hash = tab; this.tab = tab; this.render(); window.scrollTo({ top: 0 });
     const tipEl = document.getElementById('calHoverTip'); if (tipEl) tipEl.hidden = true;
     const main = document.getElementById('main');
@@ -845,6 +848,8 @@ const Views = {
       const rounds = subjectExams(s);
       return rounds.length > 0 && !upcomingSubIds.has(sid);
     };
+    const requiredProgress = DB.subjects.filter(s => upcomingSubIds.has(s.id)).map(subjectProgress);
+    const requiredComplete = requiredProgress.some(p => p.total > 0) && requiredProgress.every(p => p.done === p.total);
     let recSub = null, recCh = null;
     for (const r of exams) {
       const s = subjectById(r.subjectId);
@@ -999,6 +1004,7 @@ const Views = {
             <span class="muted small">รวม ${doneCh}/${totCh} บท (${overallPct}%)</span>
           </div>
           ${!exams.length ? '<p class="muted small">ยังไม่มีวันสอบที่กำลังจะมาถึง</p>' : ''}
+          ${requiredComplete ? '<p class="muted small">อ่านครบทุกบทที่กำลังจะสอบแล้ว!</p>' : ''}
           ${recSub && recCh ? `<div class="home-rec-ch">
             <div style="margin-bottom:8px">
               <span class="tag" style="--c:${safeColor(recSub.color)}">${esc(recSub.name)}</span>
@@ -1010,7 +1016,7 @@ const Views = {
               <button type="button" class="btn small ghost" data-act="open-chapter" data-sid="${recSub.id}" data-cid="${recCh.id}">เปิดบทถัดไป</button>
               <button type="button" class="btn small ghost" data-act="chapter-open-doc" data-sid="${recSub.id}" data-cid="${recCh.id}">📄 เปิดเอกสาร</button>
             </div>
-          </div>` : `<p class="muted small" style="margin:4px 0">${!totCh ? 'ยังไม่มีบทเรียน — ไปเพิ่มบทในหน้าวิชาได้เลย' : exams.length && exams.some(r => subjectProgress(r).total) ? 'อ่านครบทุกบทที่กำลังจะสอบแล้ว!' : doneCh === totCh ? 'อ่านครบทุกบทแล้ว' : exams.length ? 'ยังไม่มีบทเรียนในวิชาที่กำลังจะสอบ' : ''}</p>`}
+          </div>` : `<p class="muted small" style="margin:4px 0">${!totCh ? 'ยังไม่มีบทเรียน — ไปเพิ่มบทในหน้าวิชาได้เลย' : requiredComplete ? '' : doneCh === totCh ? 'อ่านครบทุกบทแล้ว' : exams.length ? 'ยังไม่มีบทเรียนในวิชาที่กำลังจะสอบ' : ''}</p>`}
           ${doneCh < totCh ? `<button class="btn ghost small" data-act="unread-chapters">อ่านบทที่ค้าง (${totCh - doneCh})</button>` : ''}
           ${weakChapters.length ? `<div class="home-weak-strip">
             <small class="muted">ควรทบทวนด่วน:</small>
@@ -1316,9 +1322,12 @@ const Views = {
         <button class="pill ${view === 'timeline' ? 'active' : ''}" data-act="cal-view" data-v="timeline">ไทม์ไลน์รายวัน</button>
         <button class="pill ${view === 'timetable' ? 'active' : ''}" data-act="cal-view" data-v="timetable">ตารางเรียน &amp; สอบ</button>
       </div>
+      <button class="pill ${view === 'combined' ? 'active' : ''}" aria-pressed="${view === 'combined'}" data-act="combined-calendar">ปฏิทินรวมทุกเทอม</button>
       <button class="btn ghost small" data-act="gcal-sync" title="ซิงก์วันสอบ ตารางเรียน และสิ่งที่ต้องทำขึ้น Google Calendar">📅 ซิงก์ Google Cal</button>
       <button class="btn" data-act="add-todo">${ico('plus', 15)} สิ่งที่ต้องทำ</button>
     </div></section>`;
+
+    if (view === 'combined') return combinedCalendarHTML(switcher);
 
     if (view === 'timeline') {
       const tlIso = App.tlDate || todayStr();
@@ -1354,7 +1363,7 @@ const Views = {
       return `
       <section class="card">
         ${switcher}
-        ${hidden ? empty('🎉', 'ตารางเรียนเทอมนี้ถูกซ่อนไว้', `<button class="btn small ghost" data-act="toggle-timetable">แสดงตารางเรียน</button>`) : `${inExamPeriod ? `<div class="muted small" style="margin-bottom:8px">📚 เข้าสู่สัปดาห์สอบแล้ว — ซ่อนคาบเรียนบนปฏิทินและ Today list อัตโนมัติ</div>` : ''}<div class="row wrap" style="margin-bottom:10px;justify-content:space-between;align-items:center">
+        ${hidden ? empty('📚', 'ตารางเรียนเทอมนี้ถูกซ่อนไว้', `<button class="btn small ghost" data-act="toggle-timetable">แสดงตารางเรียน</button>`) : `${inExamPeriod ? `<div class="muted small" style="margin-bottom:8px">📚 เข้าสู่สัปดาห์สอบแล้ว — ซ่อนคาบเรียนบนปฏิทินและ Today list อัตโนมัติ</div>` : ''}<div class="row wrap" style="margin-bottom:10px;justify-content:space-between;align-items:center">
           <div class="pills" style="margin:0">
             <button type="button" class="pill ${ttMode === 'agenda' ? 'active' : ''}" data-act="tt-mode" data-m="agenda">มุมมองรายวัน</button>
             <button type="button" class="pill ${ttMode === 'grid' ? 'active' : ''}" data-act="tt-mode" data-m="grid">ตารางทั้งสัปดาห์</button>
@@ -1938,6 +1947,7 @@ function todoForm(opts = {}) {
     <label class="field">วิชา<select name="subjectId" id="todoSubSel" data-chg="plan-sub">${subjectOptions(sid)}</select></label>
     <div id="todoTaskFields" ${isPlan ? 'hidden' : ''}>
       <label class="field"><span id="todoTitleLbl">${isHw ? 'ชื่องาน' : 'ชื่อกิจกรรม'}</span><input name="taskTitle" maxlength="200" placeholder="เช่น ส่งรายงานกลุ่ม หรือ ประชุมโปรเจกต์"></label>
+      <label class="inline"><input type="checkbox" name="registration"> วันลงทะเบียน (แสดงในปฏิทินรวม)</label>
       <label class="field">ทำซ้ำ (Recurring)<select name="repeat"><option value="">ไม่ซ้ำ</option><option value="daily">ทุกวัน</option><option value="weekly">ทุกสัปดาห์</option></select></label>
     </div>
     <div id="todoPlanFields" ${isPlan ? '' : 'hidden'}>
@@ -1970,6 +1980,7 @@ function taskForm(x = {}) {
   const rOn = x.remind !== false;
   return `<form data-form="task" data-id="${x.id || ''}">
     <input type="hidden" name="type" value="${esc(x.type || 'homework')}">
+    <label class="inline"><input type="checkbox" name="registration" ${x.registration || x.type === 'registration' ? 'checked' : ''}> วันลงทะเบียน (แสดงในปฏิทินรวม)</label>
     <label class="field">${isEv ? 'ชื่อกิจกรรม' : 'ชื่องาน'}<input name="title" required maxlength="200" value="${esc(x.title || '')}" placeholder="${isEv ? 'เช่น ประชุมโปรเจกต์' : 'เช่น ส่งรายงานกลุ่ม'}"></label>
     <div class="row wrap">
       ${dateField('วันที่', 'date', x.date || todayStr(), true)}
@@ -2421,6 +2432,58 @@ async function filesRender() {
   setModalBody(`${folderBarHTML}
     ${!unifiedRows.length ? empty('📁', 'ยังไม่มีไฟล์หรือลิงก์ในหมวดนี้', `<button class="btn small" data-act="file-tab" data-t="upload">+ เพิ่มไฟล์ / ลิงก์</button>`) : unifiedRows.join('')}`);
 }
+function combinedCalendarEvents(month) {
+  const active = DB.term;
+  const sources = [[active, DB], ...Object.entries(DB.terms || {}).filter(([name]) => name !== active)];
+  const events = sources.flatMap(([source, term]) => [
+    ...(term?.subjects || []).flatMap(s => subjectExams(s).map(r => ({
+      source, kind: 'สอบ', date: r.examDate, start: r.examTime, end: r.examEndTime,
+      title: r.examLabel ? `${s.name} · ${r.examLabel}` : s.name,
+    }))),
+    ...(term?.tasks || []).filter(t => t.registration || t.type === 'registration' || t.type !== 'event').map(t => ({
+      source, kind: t.registration || t.type === 'registration' ? 'ลงทะเบียน' : 'เดดไลน์',
+      date: t.date, start: t.time, end: t.endTime, title: t.title, done: t.done,
+    })),
+  ]).filter(e => typeof e.date === 'string' && e.date.slice(0, 7) === month)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.start || '').localeCompare(b.start || ''));
+  const days = new Map();
+  events.forEach(event => {
+    if (!days.has(event.date)) days.set(event.date, []);
+    days.get(event.date).push(event);
+  });
+  const timed = time => /^([01]\d|2[0-3]):[0-5]\d$/.test(time || '');
+  for (const day of days.values()) {
+    for (const event of day) {
+      const others = day.filter(e => e.source !== event.source && !e.done && !event.done);
+      event.conflict = others.some(e => timed(event.start) && timed(e.start) &&
+        (event.start === e.start || (event.start < e.start && timed(event.end) && event.end > e.start)
+          || (e.start < event.start && timed(e.end) && e.end > event.start)));
+      event.sameDay = !event.conflict && others.some(e => !timed(e.start) || !timed(event.start)
+        || (e.kind === 'สอบ' && !timed(e.end)) || (event.kind === 'สอบ' && !timed(event.end)));
+    }
+  }
+  return { days, sources };
+}
+function combinedCalendarHTML(switcher) {
+  const [y, m] = App.calMonth.split('-').map(Number);
+  const { days, sources } = combinedCalendarEvents(App.calMonth);
+  return `${switcher}<section class="card">
+    <div class="toolbar">
+      <button class="icon-btn" data-act="cal-nav" data-dir="-1" aria-label="เดือนก่อน">‹</button>
+      <h2 class="cal-title">${TH_MONTHS_FULL[m - 1]} ${y + 543}</h2>
+      <button class="icon-btn" data-act="cal-nav" data-dir="1" aria-label="เดือนถัดไป">›</button>
+      <button class="btn ghost small" data-act="cal-today">วันนี้</button>
+    </div>
+    <p class="muted small">แหล่งที่มา: ${sources.map(([name]) => esc(name)).join(' · ')}</p>
+    ${days.size ? [...days].map(([date, events]) => `<h3>${fmtDateLong(date)}</h3>
+      ${events.map(e => `<div class="item study-suggestion">
+        <span class="chip">${esc(e.source)} · ${e.kind}</span>
+        <span class="grow"><b>${esc(e.title)}</b><br><small class="muted">${e.start ? esc(e.start) + (e.end ? '–' + esc(e.end) : '') : 'ยังไม่ระบุเวลา'}${e.done ? ' · เสร็จแล้ว' : ''}</small></span>
+        ${e.conflict ? '<span class="chip err">เวลาชนกัน</span>' : e.sameDay ? '<span class="chip warn">วันเดียวกัน · เวลาไม่ครบ</span>' : ''}
+      </div>`).join('')}`).join('') : '<p class="muted">เดือนนี้ไม่มีวันสอบ เดดไลน์ หรือวันลงทะเบียนในเทอมที่บันทึกไว้</p>'}
+  </section>`;
+}
+
 function studySuggestionsHTML() {
   const budget = App.studyBudget || 30;
   const { minutes, choices } = studySuggestions(budget);
@@ -2448,7 +2511,7 @@ function openStudyReplan() {
   const { moves, deferred } = proposal;
   const topic = ({ subject, chapter }) => `${esc(subject.name)} · ${esc(chapter.title)}`;
   openModal('ตัวอย่างแผนอ่านชดเชย', `
-    <p class="muted small">ใช้จำนวนบทต่อวันจากการตั้งค่าและข้ามวันพัก บทที่ไม่มีวันสอบจะจัดภายใน 7 วัน รายการที่ย้ายจะเลือกเวลาใหม่ได้ภายหลัง</p>
+    <p class="muted small">ใช้จำนวนบทต่อวันจากการตั้งค่า ข้ามวันพักและเผื่อวันสอบไว้ บทที่ไม่มีวันสอบจะจัดภายใน 7 วัน รายการที่ย้ายจะเลือกเวลาใหม่ได้ภายหลัง</p>
     ${moves.length ? `<ul>${moves.map(entry => `<li>${topic(entry)} · ${fmtDate(entry.p.date)} → ${fmtDate(entry.date)}</li>`).join('')}</ul>` : '<p>ไม่มีบทค้างที่ย้ายลงแผนได้ในช่วงนี้</p>'}
     ${deferred.length ? `<p class="chip warn">เวลาอ่านไม่พอสำหรับอีก ${deferred.length} บท</p>
       <p>บทที่เสนอให้เลื่อนไว้ก่อนและจะคงอยู่ในรายการค้าง</p>
@@ -3019,7 +3082,22 @@ const Actions = {
   'del-plan': el => { DB.plan = DB.plan.filter(x => x.id !== el.dataset.id); save(); refreshDayModal(); },
 
   // timetable
+  'combined-calendar': () => {
+    if (App.calView === 'combined') {
+      App.calView = App.previousCalendarView;
+      App.calViewPicked = App.previousCalendarPicked;
+      App.calMonth = App.previousCalendarMonth;
+    } else {
+      App.previousCalendarView = App.calView;
+      App.previousCalendarPicked = App.calViewPicked;
+      App.previousCalendarMonth = App.calMonth;
+      App.calView = 'combined';
+      App.calViewPicked = true;
+    }
+    App.render();
+  },
   'cal-view': el => {
+    if (App.calView === 'combined') App.calMonth = App.previousCalendarMonth;
     App.calView = el.dataset.v;
     App.calViewPicked = true;
     LOCAL.calView = el.dataset.v;
@@ -3612,7 +3690,7 @@ const Actions = {
     save();
     App.toast(`จัดแผนอ่านชดเชยแล้ว ${current.moves.length} บท`);
   },
-  'go-timetable': () => { closeModal(); App.go('calendar'); App.calView = 'timetable'; App.calViewPicked = true; App.render(); },
+  'go-timetable': () => { closeModal(); if (App.calView === 'combined') App.calMonth = App.previousCalendarMonth; App.go('calendar'); App.calView = 'timetable'; App.calViewPicked = true; App.render(); },
   'toggle-timetable': () => {
     const terms = new Set(LOCAL.hiddenTimetableTerms || []);
     if (terms.has(DB.term)) terms.delete(DB.term);
@@ -4189,7 +4267,7 @@ const Forms = {
     if (kind === 'plan') {
       return Forms.plan({ subjectId: d.subjectId, chapterId: d.chapterId, title: d.planTitle || '', date: d.date, duration: d.duration, time: d.time, endTime: d.endTime, remind: d.remind, remindDays: d.remindDays }, f);
     }
-    return Forms.task({ title: d.taskTitle || '', type: kind === 'event' ? 'event' : 'homework', date: d.date, time: d.time, subjectId: d.subjectId, remind: d.remind, remindDays: d.remindDays, repeat: d.repeat || '' }, f);
+    return Forms.task({ title: d.taskTitle || '', type: kind === 'event' ? 'event' : 'homework', date: d.date, time: d.time, subjectId: d.subjectId, registration: d.registration, remind: d.remind, remindDays: d.remindDays, repeat: d.repeat || '' }, f);
   },
   'edit-chapter'(d, f) {
     const s = subjectById(f.dataset.sid);
@@ -4228,6 +4306,8 @@ const Forms = {
     if (!x) { x = { id: uid(), done: false }; DB.tasks.push(x); }
     const rDays = Math.max(0, Number(d.remindDays ?? x.remindDays ?? 1));
     Object.assign(x, { title: title.slice(0, 200), type: d.type, date: d.date, time: d.time, subjectId: d.subjectId, remind: !!d.remind, remindDays: rDays, repeat: d.repeat || x.repeat || '' });
+    if (d.registration) x.registration = true;
+    else delete x.registration;
     if (d.remind) Notifier.ask();
     closeModal(); save();
   },
